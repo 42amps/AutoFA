@@ -33,7 +33,8 @@ from autofa.session.recovery import atomic_write_json
 
 _FIELDS = (
     "analysis_outputs", "analysis_focus", "harness", "model", "effort", "thinking",
-    "thinking_budget_tokens", "codex_cli", "claude_cli", "behavior_judge_harness",
+    "thinking_budget_tokens", "codex_cli", "claude_cli", "codex_auth",
+    "behavior_judge_harness",
     "behavior_judge_model", "behavior_judge_effort", "behavior_judge_thinking",
     "behavior_judge_thinking_budget_tokens", "behavior_strictness", "max_rounds",
     "min_failure_modes", "top_x", "campaign_policy", "usage_pricing",

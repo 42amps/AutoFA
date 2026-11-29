@@ -15,6 +15,8 @@ import yaml
 
 from autofa.config import Config, RunConfig, load_config
 from autofa.data.reference_data import parse_evalrdl_run_url
+from autofa.harness.settings import behavior_judge_settings, harness_endpoint
+from autofa.llm.endpoints import LLMEndpoint
 from autofa.run_config import AutoFAConfig, AutoFAExecution, SourceSpec
 from autofa.run_spec import (
     _materialize_source,
@@ -186,6 +188,7 @@ def test_classification_config_supplies_later_handoff_results(tmp_path):
     (REMOTE_SPEC + "config:\n  max_rounds: 0\n", "config.max_rounds must be greater than zero"),
     (REMOTE_SPEC + "  local_folder: local\n", "source must define exactly one"),
     (REMOTE_SPEC + "config:\n  optimization: unknown\n", "config.optimization must be one of"),
+    (REMOTE_SPEC + "config:\n  codex_auth: password\n", "config.codex_auth must be one of"),
 ])
 def test_load_run_spec_rejects_invalid_input(tmp_path, body, message):
     path = write_spec(tmp_path / "run.yaml", body)
@@ -204,6 +207,7 @@ def test_evalrdl_url_forms_normalize(url):
 def test_apply_run_spec_overrides_harness(tmp_path, monkeypatch):
     path = write_spec(tmp_path / "run.yaml", REMOTE_SPEC + """config:
   harness: codex
+  codex_auth: login
   model: gpt-6.1-sol
   effort: high
   analysis_focus: both
@@ -212,6 +216,7 @@ def test_apply_run_spec_overrides_harness(tmp_path, monkeypatch):
     config = apply_run_spec(Config(harness="claude", model="claude-opus-5-5", effort="medium"),
                             load_run_spec(path))
     assert config.harness == "codex"
+    assert config.codex_auth == "login"
     assert config.model == "gpt-6.1-sol"
     assert config.effort == "high"
     assert config.analysis_focus == "both"
@@ -266,7 +271,7 @@ def test_resume_restores_persisted_harness_settings(tmp_path, monkeypatch):
 
     monkeypatch.setenv("AUTOFA_HOME", str(tmp_path / "home"))
     configured = Config(
-        harness="codex", model="custom-deployment", effort="high",
+        harness="codex", codex_auth="login", model="custom-deployment", effort="high",
         behavior_judge_harness="auto", behavior_judge_model="gpt-6.1-sol",
         behavior_judge_effort="medium",
     )
@@ -283,6 +288,7 @@ def test_resume_restores_persisted_harness_settings(tmp_path, monkeypatch):
     cli._resume(SimpleNamespace(run_id=run.run_id, min_failure_modes=None))
     resume_config = resumed[0][1]["cfg"]
     assert resume_config.harness == "codex"
+    assert resume_config.codex_auth == "login"
     assert resume_config.model == "custom-deployment"
     assert resume_config.effort == "high"
     assert resume_config.behavior_judge_harness == "codex"
@@ -290,11 +296,49 @@ def test_resume_restores_persisted_harness_settings(tmp_path, monkeypatch):
     assert resume_config.behavior_judge_effort == "medium"
 
 
+def test_resume_of_run_without_codex_auth_uses_login():
+    from autofa.config import restore_harness_settings
+
+    run = RunConfig(run_id="legacy-run", parquet_paths=[], model_id="model-a", harness="codex",
+                    harness_settings={"harness": "codex", "model": "gpt-6-luna"})
+
+    assert restore_harness_settings(Config(), run).codex_auth == "login"
+
+
+def test_resume_restores_codex_endpoint_identity():
+    from autofa.config import restore_harness_settings, snapshot_harness_settings
+
+    saved_env, changed_env = "SAVED_LLM_ENV", "CHANGED_LLM_ENV"
+    configured = Config(
+        harness="codex",
+        feature_base_url="https://saved.example/v1",
+        feature_api_key_env=saved_env,
+    )
+    run = RunConfig(
+        run_id="endpoint-run",
+        parquet_paths=[],
+        model_id="model-a",
+        harness="codex",
+        harness_settings=snapshot_harness_settings(configured),
+    )
+
+    resumed = restore_harness_settings(
+        Config(
+            harness="codex",
+            feature_base_url="https://changed.example/v1",
+            feature_api_key_env=changed_env,
+        ),
+        run,
+    )
+
+    assert harness_endpoint(resumed, "codex") == harness_endpoint(configured, "codex")
+
+
 def test_preflight_checks_effective_discovery_and_judge_models(monkeypatch):
     loaded, checked = [], []
 
-    def load(harness, cli_path):
-        loaded.append((harness, cli_path))
+    def load(harness, cli_path, endpoint=None):
+        loaded.append((harness, cli_path, endpoint))
         return harness
 
     monkeypatch.setattr("autofa.run_spec._harness_catalog", load)
@@ -304,7 +348,20 @@ def test_preflight_checks_effective_discovery_and_judge_models(monkeypatch):
         behavior_judge_harness="auto", behavior_judge_model="gpt-6.1-sol",
     )))
     # Both roles share one catalog query for the same harness binary.
-    assert loaded == [("codex", "/test/codex")]
+    assert loaded == [
+        (
+            "codex",
+            "/test/codex",
+            behavior_judge_settings(
+                Config(
+                    harness="codex",
+                    model="gpt-6.1-sol",
+                    effort="high",
+                    codex_cli="/test/codex",
+                )
+            )["endpoint"],
+        )
+    ]
     assert checked == [
         ("codex", "codex", "gpt-6.1-sol", "high", "discovery"),
         ("codex", "codex", "gpt-6.1-sol", "medium", "behavior judge"),
@@ -333,6 +390,55 @@ def test_harness_catalog_errors_are_actionable(monkeypatch):
                         lambda binary, harness: "not signed in")
     with pytest.raises(RuntimeError, match="not signed in.*codex login"):
         _harness_catalog("codex", None)
+
+
+def test_endpoint_preflight_never_checks_codex_login(monkeypatch):
+    from autofa.harness.model_catalog import ModelCatalog
+    from autofa.run_spec import _harness_catalog
+
+    monkeypatch.setattr(
+        "autofa.harness.model_catalog._find_codex_cli",
+        lambda path: "/test/codex",
+    )
+    monkeypatch.setattr(
+        "autofa.harness.settings._authentication_status",
+        lambda *args: pytest.fail("Endpoint mode must not inspect Codex login"),
+    )
+    captured = []
+    monkeypatch.setattr(
+        "autofa.harness.model_catalog.load_model_catalog",
+        lambda **kwargs: (captured.append(kwargs), ModelCatalog())[1],
+    )
+    endpoint = LLMEndpoint("http://localhost:8000/v1", "none", "", {})
+
+    _harness_catalog("codex", None, endpoint=endpoint)
+
+    assert captured[0]["endpoint"] == endpoint
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "message"),
+    [
+        (LLMEndpoint("", "", "", {}), "no Detector LLM endpoint is configured"),
+        (
+            LLMEndpoint("https://gateway.example/v1", "MISSING_LLM_ENV", "", {}),
+            "MISSING_LLM_ENV",
+        ),
+    ],
+)
+def test_endpoint_preflight_reports_missing_endpoint_or_credential(
+    monkeypatch, endpoint, message,
+):
+    from autofa.run_spec import _harness_catalog
+
+    monkeypatch.delenv("MISSING_LLM_ENV", raising=False)
+    monkeypatch.setattr(
+        "autofa.harness.model_catalog._find_codex_cli",
+        lambda path: "/test/codex",
+    )
+
+    with pytest.raises(RuntimeError, match=message):
+        _harness_catalog("codex", None, endpoint=endpoint)
 
 
 def test_preflight_allows_custom_models_but_rejects_unavailable_effort():
@@ -687,7 +793,7 @@ def test_require_batch_target_fails_and_saves_status(tmp_path, monkeypatch):
 def test_preflight_checks_requested_services_but_defers_paid_detector_probe(monkeypatch):
     requested = []
     catalog = SimpleNamespace(error=None, find=lambda model: SimpleNamespace(effort_levels=()))
-    monkeypatch.setattr("autofa.run_spec._harness_catalog", lambda *args: catalog)
+    monkeypatch.setattr("autofa.run_spec._harness_catalog", lambda *args, **kwargs: catalog)
     monkeypatch.setattr("autofa.llm.hub.make_hub_client",
                         lambda **kwargs: requested.append("detector_credentials"))
     monkeypatch.setattr("autofa.run_spec._require_publication",
@@ -707,7 +813,10 @@ def test_preflight_accepts_approved_fallback_credentials_without_baseline(monkey
         "name": "fallback", "feature_model": "fallback-model",
         "feature_api_key_env": "FALLBACK_API_KEY",
     }])
-    monkeypatch.setattr("autofa.run_spec._harness_catalog", lambda *args: SimpleNamespace())
+    monkeypatch.setattr(
+        "autofa.run_spec._harness_catalog",
+        lambda *args, **kwargs: SimpleNamespace(),
+    )
     monkeypatch.setattr("autofa.run_spec._require_model", lambda *args: None)
     closed = []
 
@@ -783,6 +892,7 @@ def test_freeze_agreement_and_verify_real_run_snapshot(setup_files, tmp_path, mo
     monkeypatch.setenv("OPENAI_API_KEY", "this-value-is-secret")
     monkeypatch.setenv("INFERENCE_HUB_API_KEY", "another-secret-value")
     snapshot = inspect_config(batch, capabilities=["vision"])
+    assert snapshot["settings"]["codex_auth"] == "endpoint"
     # Inspection never exposes environment credentials.
     assert "this-value-is-secret" not in json.dumps(snapshot)
     assert "another-secret-value" not in json.dumps(snapshot)
@@ -793,9 +903,11 @@ def test_freeze_agreement_and_verify_real_run_snapshot(setup_files, tmp_path, mo
     config = load_autofa_config(result["run_config"], load_config(read_only=True))
     assert config.execution.publish
     assert config.settings.max_rounds == 14
+    assert config.settings.codex_auth == "endpoint"
     validate_launch_contract(config)
     config.settings.require_llm_detectors = True
     run = RunConfig.create(parquet_paths=[], model_id="test", benchmarks=None, cfg=config.settings)
+    assert run.harness_settings["codex_auth"] == "endpoint"
     validate_launch_contract(config, run=run)
     assert required_capabilities(run.run_dir()) == ["vision"]
     assert (run.run_dir() / "usage_initialization.json").is_file()

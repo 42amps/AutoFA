@@ -250,6 +250,8 @@ class Config:
     # Path to local Claude Code binary (empty = auto-detect `claude` on PATH)
     claude_cli: str = default_field("claude_cli")
     codex_cli: str = default_field("codex_cli")
+    # login uses the Codex account; endpoint reuses AutoFA's configured LLM endpoint.
+    codex_auth: str = default_field("codex_auth")
     # Legacy shared endpoint defaults, retained for existing configurations.
     hub_base_url: str = default_field("hub_base_url")
     hub_api_key_env: str = default_field("hub_api_key_env")
@@ -426,6 +428,7 @@ _SITE_CONFIG_FIELDS = frozenset({
     "data_api_base_url", "data_api_name", "remote_full_traces",
     "remote_library_base_url", "remote_library_token_env", "remote_library_mode",
     "local_library_base_url", "hub_base_url", "hub_api_key_env",
+    "codex_auth",
     "feature_model", "judge_model", "feature_api", "judge_api",
     "feature_base_url", "feature_api_key_env",
     "judge_base_url", "judge_api_key_env", "feature_request_options", "judge_request_options",
@@ -516,7 +519,11 @@ def ensure_default_config(*, require_harness: bool = True, path: Path | None = N
             # Reject an invalid legacy config before creating the project copy.
             tomllib.loads(content)
         else:
-            from autofa.harness.settings import detect_default_harness
+            from autofa.harness.settings import (
+                detect_default_harness,
+                endpoint_readiness_problem,
+                harness_endpoint,
+            )
 
             document, site_fields = _config_template()
             harness = document["harness"]
@@ -524,7 +531,12 @@ def ensure_default_config(*, require_harness: bool = True, path: Path | None = N
                 harness = detect_default_harness(
                     codex_cli=document["codex_cli"] or None,
                     claude_cli=document["claude_cli"] or None,
+                    cfg=document,
                 )
+                if harness == "codex" and "codex_auth" not in site_fields:
+                    endpoint = harness_endpoint(document, "codex")
+                    if endpoint is not None and endpoint_readiness_problem(endpoint) is not None:
+                        document["codex_auth"] = "login"
             document["harness"] = harness
             for key in ("model", "thinking", "effort", "thinking_budget_tokens"):
                 document[key] = harness_default(harness, key, document)
@@ -586,6 +598,11 @@ def _migrate_config_document(document: tomlkit.TOMLDocument) -> bool:
         elif key in {"behavior_judge_model", "behavior_judge_thinking",
                      "behavior_judge_effort", "behavior_judge_thinking_budget_tokens"}:
             value = harness_default(saved_judge_harness, key, data)
+        elif (key == "codex_auth" and key not in site_fields
+              and (saved_harness == "codex" or saved_judge_harness == "codex")):
+            # Existing saved Codex configs predating codex_auth used `codex login`.
+            # A deployment preset's explicit codex_auth takes priority.
+            value = "login"
         elif (key == "hub_api_key_env" and key not in site_fields
               and str(data.get("hub_base_url") or "").strip()):
             # A saved hub URL used this key name while it was the shipped default.
@@ -1059,21 +1076,32 @@ def _continued_exploration_state(seed_path: Path) -> dict[str, int | None]:
 
 
 def snapshot_harness_settings(cfg: Config) -> dict[str, Any]:
-    from autofa.harness.settings import behavior_judge_settings, harness_model
+    from autofa.harness.settings import behavior_judge_settings, harness_endpoint, harness_model
 
     judge = behavior_judge_settings(cfg)
-    return {
+    settings = {
         "harness": cfg.harness,
         "model": harness_model(cfg.harness, cfg.model, cfg=cfg),
         "thinking": cfg.thinking,
         "effort": cfg.effort,
         "thinking_budget_tokens": cfg.thinking_budget_tokens,
+        "codex_auth": cfg.codex_auth,
         "behavior_judge_harness": judge["harness"],
         "behavior_judge_model": judge["model"],
         "behavior_judge_thinking": judge["thinking"],
         "behavior_judge_effort": judge["effort"],
         "behavior_judge_thinking_budget_tokens": judge["thinking_budget_tokens"],
     }
+    if cfg.codex_auth == "endpoint" and (
+        cfg.harness == "codex" or judge["harness"] == "codex"
+    ):
+        endpoint = harness_endpoint(cfg, "codex")
+        assert endpoint is not None
+        settings.update(
+            feature_base_url=endpoint.base_url,
+            feature_api_key_env=endpoint.api_key_env,
+        )
+    return settings
 
 
 def restore_harness_settings(cfg: Config, run: RunConfig) -> Config:
@@ -1083,12 +1111,21 @@ def restore_harness_settings(cfg: Config, run: RunConfig) -> Config:
         "thinking",
         "effort",
         "thinking_budget_tokens",
+        "codex_auth",
+        "feature_base_url",
+        "feature_api_key_env",
         "behavior_judge_harness",
         "behavior_judge_model",
         "behavior_judge_thinking",
         "behavior_judge_effort",
         "behavior_judge_thinking_budget_tokens",
     }
+    saved_harness = run.harness_settings.get("harness", run.harness)
+    if "codex_auth" not in run.harness_settings and (
+        saved_harness == "codex"
+        or run.harness_settings.get("behavior_judge_harness") == "codex"
+    ):
+        cfg.codex_auth = "login"
     for name, value in run.harness_settings.items():
         if name in fields:
             setattr(cfg, name, value)

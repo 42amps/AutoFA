@@ -4,14 +4,16 @@
 """Codex app-server transport for in-process AutoFA tools.
 
 The protocol comes from ``codex app-server generate-json-schema --experimental``
-(Codex 0.166.0). No API key or separate MCP process is needed: the installed
-harness owns authentication, model routing, and persisted conversation history.
+(Codex 0.166.0). The installed harness owns model routing and persisted
+conversation history; authentication can use its account or an AutoFA endpoint.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import tempfile
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
@@ -19,10 +21,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import tomlkit
+
 from autofa.harness.errors import is_model_access_error, model_access_message
 from autofa.harness.model_catalog import _find_codex_cli
+from autofa.harness.settings import endpoint_readiness_problem
 from autofa.harness.usage import CodexUsage
+from autofa.llm.endpoints import NO_AUTH, LLMEndpoint, validate_base_url
+from autofa.llm.hub import resolve_api_key_env
 from autofa.session.admission import paid_async_dispatch
+from autofa.util.atomic import atomic_write_bytes
 from autofa.util.usage_values import normalize_tokens
 
 ToolCallback = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -61,6 +69,48 @@ _TRANSIENT_ERRORS = {
 
 _STATE_INITIALIZATION_ERROR = "failed to initialize sqlite state runtime"
 _STDERR_LIMIT_BYTES = 64 * 1024
+_NO_AUTH_ENV = "AUTOFA_CODEX_NO_AUTH"
+
+
+def _persistent_codex_home(cwd: str | None) -> Path:
+    """Store persistent endpoint-mode Codex state outside the agent workspace."""
+    from autofa.config import autofa_home
+
+    resolved = str(Path(cwd).resolve() if cwd else Path.cwd().resolve())
+    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+    return autofa_home() / "cache" / "codex-homes" / digest
+
+
+def _prepare_endpoint_environment(endpoint: LLMEndpoint, home: Path) -> dict[str, str]:
+    """Write nonsecret provider configuration and return the isolated child environment."""
+    if problem := endpoint_readiness_problem(endpoint):
+        raise RuntimeError(f"Codex endpoint is not ready: {problem}")
+    base_url = validate_base_url(endpoint.base_url)
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(home, 0o700)
+    key_env = endpoint.api_key_env.strip()
+    no_auth = key_env == NO_AUTH
+    env_key = _NO_AUTH_ENV if no_auth else resolve_api_key_env(key_env)
+    assert env_key is not None
+    document = {
+        "model_provider": "autofa",
+        "model_providers": {
+            "autofa": {
+                "name": "AutoFA endpoint",
+                "base_url": base_url,
+                "env_key": env_key,
+                "wire_api": "responses",
+            }
+        },
+    }
+    config_path = home / "config.toml"
+    atomic_write_bytes(config_path, tomlkit.dumps(document).encode())
+    os.chmod(config_path, 0o600)
+    environment = dict(os.environ)
+    environment["CODEX_HOME"] = str(home)
+    if no_auth:
+        environment[_NO_AUTH_ENV] = "autofa"
+    return environment
 
 
 def _error_details(error: Any, *, model: str | None = None) -> tuple[str, str, bool]:
@@ -75,7 +125,10 @@ def _error_details(error: Any, *, model: str | None = None) -> tuple[str, str, b
         code = str(info)
     status = detail.get("httpStatusCode")
     if status == 401 or code == "unauthorized":
-        return "unauthorized", "Codex authentication failed. Run `codex login` and retry.", False
+        return "unauthorized", (
+            "Codex authentication failed. Check the configured endpoint credential, or run "
+            "`codex login` when codex_auth is set to login."
+        ), False
     # Codes such as `other` also wrap provider model/entitlement errors. Inspect
     # their explanation for classification, but never echo raw auth/helper output.
     explanation = " ".join(str(error.get(key) or "") for key in (
@@ -203,6 +256,7 @@ class CodexAppServer:
         on_notification: EventCallback | None = None,
         request_timeout_s: float = 30.0,
         isolated_state: bool = False,
+        endpoint: LLMEndpoint | None = None,
     ) -> None:
         self.cli_path = cli_path
         self.cwd = cwd
@@ -210,6 +264,7 @@ class CodexAppServer:
         self.on_notification = on_notification
         self.request_timeout_s = request_timeout_s
         self.isolated_state = isolated_state
+        self.endpoint = endpoint
         self.process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task[None] | None = None
         self._stderr_reader: asyncio.Task[None] | None = None
@@ -235,19 +290,28 @@ class CodexAppServer:
         args = [binary, "app-server", "--listen", "stdio://"]
         for key, value in _BASE_CONFIG.items():
             args.extend(["-c", f"{key}={json.dumps(value)}"])
-        if self.isolated_state:
-            self._state_directory = tempfile.TemporaryDirectory(
-                prefix=".codex-state-",
-                dir=self.cwd,
-            )
-            args.extend(["-c", f"sqlite_home={json.dumps(self._state_directory.name)}"])
         try:
+            if self.isolated_state:
+                self._state_directory = tempfile.TemporaryDirectory(
+                    prefix=".codex-state-",
+                    dir=self.cwd,
+                )
+                args.extend(["-c", f"sqlite_home={json.dumps(self._state_directory.name)}"])
+            environment = None
+            if self.endpoint is not None:
+                home = (
+                    Path(self._state_directory.name)
+                    if self._state_directory is not None
+                    else _persistent_codex_home(self.cwd)
+                )
+                environment = _prepare_endpoint_environment(self.endpoint, home)
             self.process = await asyncio.create_subprocess_exec(
                 *args,
                 cwd=self.cwd,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=environment,
                 # Evidence images and complete assistant items can be large.
                 limit=16 * 1024 * 1024,
             )
@@ -559,6 +623,7 @@ class CodexTurnConnection:
     async def use(
         self, *, cli_path: str | None, cwd: str, on_request: Callable,
         on_notification: EventCallback, signature: str,
+        endpoint: LLMEndpoint | None = None,
     ):
         if self._busy:
             raise RuntimeError("A persistent Codex review cannot run concurrent turns")
@@ -570,6 +635,7 @@ class CodexTurnConnection:
                 self.client = CodexAppServer(
                     cli_path, cwd=cwd, on_request=on_request, on_notification=on_notification,
                     isolated_state=True,
+                    endpoint=endpoint,
                 )
                 self._signature = signature
                 await self.client.__aenter__()
@@ -661,6 +727,7 @@ async def run_codex_turn(  # noqa: C901
     max_tool_calls: int | None = None,
     connection: CodexTurnConnection | None = None,
     usage_role: str = "discovery",
+    endpoint: LLMEndpoint | None = None,
 ) -> CodexTurnResult:
     """Run or resume a Codex turn, forwarding AutoFA tools without an MCP subprocess.
 
@@ -686,6 +753,11 @@ async def run_codex_turn(  # noqa: C901
     finished = False
     accounting = CodexUsage(run_dir=cwd, role=usage_role, model=model, effort=effort)
     accounting.resumed = bool(resume)
+    endpoint_key = (
+        [endpoint.base_url, endpoint.api_key_env]
+        if endpoint is not None
+        else None
+    )
 
     def result(status: str, error: dict[str, Any] | None = None) -> CodexTurnResult:
         nonlocal finished
@@ -751,9 +823,18 @@ async def run_codex_turn(  # noqa: C901
             on_request=dispatch,
             on_notification=forward_event,
             signature=json.dumps(
-                [cli_path, directory, model, system_prompt, specs, effort],
+                [
+                    cli_path,
+                    directory,
+                    model,
+                    system_prompt,
+                    specs,
+                    effort,
+                    endpoint_key,
+                ],
                 sort_keys=True,
             ),
+            endpoint=endpoint,
         )
         if connection is not None
         else CodexAppServer(
@@ -762,6 +843,7 @@ async def run_codex_turn(  # noqa: C901
             on_request=dispatch,
             on_notification=forward_event,
             isolated_state=restricted and resume is None,
+            endpoint=endpoint,
         )
     )
     async with paid_async_dispatch(accounting.context), transport as client:
@@ -902,6 +984,7 @@ async def compact_codex_thread(  # noqa: C901
     cli_path: str | None = None,
     on_event: EventCallback | None = None,
     timeout_s: float = 180.0,
+    endpoint: LLMEndpoint | None = None,
 ) -> CodexTurnResult:
     """Ask Codex to compact its existing thread and wait for confirmed success.
 
@@ -944,6 +1027,7 @@ async def compact_codex_thread(  # noqa: C901
         cli_path,
         cwd=str(Path(cwd).resolve()),
         on_notification=forward_event,
+        endpoint=endpoint,
     ) as client:
 
         async def interrupt() -> None:

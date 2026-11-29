@@ -318,6 +318,7 @@ def _discovery_cli(monkeypatch, run_session):
 
     monkeypatch.setattr(discovery_cli, "load_config",
                         lambda: Config(analysis_outputs=["agent"], data_api_base_url=""))
+    monkeypatch.setattr("autofa.run_spec.preflight_autofa_config", lambda config: None)
     monkeypatch.setattr("autofa_library_server.local.managed_dashboard",
                         lambda **kwargs: nullcontext(False))
     monkeypatch.setattr("autofa.session.runner.run_session", run_session)
@@ -1342,3 +1343,49 @@ def test_fresh_llm_agentic_workflow_persists_review_configuration(tmp_path) -> N
 
     # A failed and a completed review group under the same judge configuration.
     assert configurations[0] == configurations[1]
+
+
+def test_deferred_agentic_preflight_uses_codex_endpoint_without_login(monkeypatch) -> None:
+    from autofa.config import Config
+    from autofa.taxonomy.manifest import _agentic_judge
+
+    monkeypatch.setattr(
+        "autofa.harness.model_catalog._find_codex_cli",
+        lambda cli_path: "/usr/bin/codex",
+    )
+    monkeypatch.setattr(
+        "autofa.harness.settings._authentication_status",
+        lambda *args: pytest.fail("Endpoint mode must not check codex login"),
+    )
+    cfg = Config(
+        harness="codex",
+        codex_auth="endpoint",
+        feature_base_url="http://localhost:8000/v1",
+        feature_api_key_env="none",
+        behavior_judge_harness="auto",
+    )
+    provider = agentic_review.AgenticClassificationProvider.from_config(
+        cfg,
+        max_turns=16,
+        preflight=False,
+    )
+    classifier = TaxonomyClassifier(
+        load_taxonomy(None),
+        None,
+        first_pass="agentic",
+        second_pass="off",
+        agentic_provider=provider,
+    )
+
+    cli._preflight_classifier(classifier, methods={"agentic"})
+
+    assert classifier.agentic_provider is not None
+    assert classifier.agentic_provider.cli_path == "/usr/bin/codex"
+    assert _agentic_judge(classifier.agentic_provider)["base_url"] == "http://localhost:8000/v1"
+    login_provider = agentic_review.AgenticClassificationProvider.from_config(
+        Config(harness="codex", codex_auth="login", behavior_judge_harness="auto"),
+        max_turns=16,
+        preflight=False,
+    )
+    assert "base_url" not in _agentic_judge(login_provider)
+    assert login_provider.configuration_sha256() != provider.configuration_sha256()

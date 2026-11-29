@@ -200,6 +200,7 @@ def judge_rows(rt, fn, monkeypatch, *, count=3, runner=None, label=True, represe
         analysis_guidance=guidance_prompt(rt.run),
         **reasoning,
         **backend_arguments(config["harness"]),
+        endpoint=config["endpoint"],
     )
     apply_review_result(fn.scores, result, judge_harness=config["harness"])
     fn.scores["behavior_sample"] = {"target_n": count, "actual_n": count, "limited": True}

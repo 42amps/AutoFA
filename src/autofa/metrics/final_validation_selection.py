@@ -44,7 +44,7 @@ _SCORE_KEYS = (
     "behavior_n_review_incomplete", "behavior_verdicts", "behavior_evidence_stale",
     "behavior_judgment_stale", "behavior_sample", "judge_backend",
     "claim_hash", "claim_contract", "judge_contract_version", "judge_policy_hash",
-    "judge_behavior_strictness", "judge_evidence_version", "judge_prefilter",
+    "judge_behavior_strictness", "judge_evidence_version", "judge_endpoint", "judge_prefilter",
     "selection_review", "round_review", "final_review",
 )
 

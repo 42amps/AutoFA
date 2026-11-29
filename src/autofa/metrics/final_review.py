@@ -657,6 +657,7 @@ def _finalize_one(  # noqa: C901
                 behavior_strictness=strictness,
                 **backend_arguments(config["harness"]),
                 **reasoning,
+                endpoint=config["endpoint"],
                 **kwargs,
                 workers=setting_value(rt.config, "judge_workers"),
                 max_chars=min(5000, rt.config.text_truncate_chars * 2),

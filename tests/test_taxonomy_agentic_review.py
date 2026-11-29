@@ -317,11 +317,31 @@ def test_agentic_submission_requires_completed_evidence_checks() -> None:
 def test_codex_preflight_fails_closed_on_authentication_error(monkeypatch) -> None:
     monkeypatch.setattr("autofa.harness.model_catalog._find_codex_cli",
                         lambda cli_path: "/usr/bin/codex")
-    monkeypatch.setattr(agentic_review, "_authentication_status",
+    monkeypatch.setattr("autofa.harness.settings._authentication_status",
                         lambda cli_path, harness: "not signed in")
 
     with pytest.raises(agentic_review.HarnessNotFoundError, match="not signed in"):
         agentic_review._preflight_harness("codex", None)
+
+
+def test_codex_preflight_uses_endpoint_without_checking_login(monkeypatch) -> None:
+    from autofa.llm.endpoints import LLMEndpoint
+
+    monkeypatch.setattr("autofa.harness.model_catalog._find_codex_cli",
+                        lambda cli_path: "/usr/bin/codex")
+    monkeypatch.setattr(
+        "autofa.harness.settings._authentication_status",
+        lambda *args: pytest.fail("Endpoint mode must not run codex login status"),
+    )
+    endpoint = LLMEndpoint("http://localhost:8000/v1", "none", "", {})
+
+    assert agentic_review._preflight_harness("codex", None, endpoint=endpoint) == "/usr/bin/codex"
+
+    missing_env = "MISSING_TAXONOMY_ENDPOINT_ENV"
+    monkeypatch.delenv(missing_env, raising=False)
+    missing = LLMEndpoint("https://gateway.example/v1", missing_env, "", {})
+    with pytest.raises(agentic_review.HarnessNotFoundError, match=missing_env):
+        agentic_review._preflight_harness("codex", None, endpoint=missing)
 
 
 def test_claude_accepts_semantic_submission_despite_generic_error_flag() -> None:

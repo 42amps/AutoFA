@@ -21,10 +21,11 @@ from typing import Any
 from autofa.config import autofa_home
 from autofa.harness.settings import (
     HarnessNotFoundError,
-    _authentication_status,
     behavior_judge_settings,
+    harness_auth_status,
 )
 from autofa.harness.thinking import reasoning_options
+from autofa.llm.endpoints import LLMEndpoint
 
 from .classifier import (
     ABSTENTION_REASONS,
@@ -2097,6 +2098,7 @@ class AgenticClassificationProvider:
     effort: str | None
     thinking: str | None
     thinking_budget_tokens: int | None
+    endpoint: LLMEndpoint | None = None
     max_turns: int | None = 128
     runner: Callable[..., dict[str, Any]] | None = field(default=None, repr=False)
 
@@ -2111,7 +2113,11 @@ class AgenticClassificationProvider:
         settings = behavior_judge_settings(cfg)
         cli_path = settings["cli_path"]
         if preflight:
-            cli_path = _preflight_harness(settings["harness"], cli_path)
+            cli_path = _preflight_harness(
+                settings["harness"],
+                cli_path,
+                endpoint=settings["endpoint"],
+            )
         return cls(
             harness=settings["harness"],
             model=settings["model"],
@@ -2119,6 +2125,7 @@ class AgenticClassificationProvider:
             effort=settings["effort"],
             thinking=settings["thinking"],
             thinking_budget_tokens=settings["thinking_budget_tokens"],
+            endpoint=settings["endpoint"],
             max_turns=max_turns,
         )
 
@@ -2215,6 +2222,7 @@ class AgenticClassificationProvider:
             effort=self.effort,
             thinking=self.thinking,
             thinking_budget_tokens=self.thinking_budget_tokens,
+            endpoint=self.endpoint,
             max_turns=self.max_turns,
         )
         if review.submission is None:
@@ -2249,7 +2257,7 @@ class AgenticClassificationProvider:
 
     def configuration(self) -> dict[str, Any]:
         """Behavior-affecting settings without credentials or local paths."""
-        return {
+        payload: dict[str, Any] = {
             "protocol": AGENTIC_CLASSIFICATION_VERSION,
             "harness": self.harness,
             "model": self.model,
@@ -2260,24 +2268,35 @@ class AgenticClassificationProvider:
             "tool_call_limit": self.max_turns,
             "tool_budget_semantics": AGENTIC_TOOL_BUDGET_SEMANTICS,
         }
+        if self.endpoint is not None:
+            payload["endpoint"] = {
+                "base_url": self.endpoint.base_url,
+                "api_key_env": self.endpoint.api_key_env,
+            }
+        return payload
 
     def configuration_sha256(self) -> str:
         return _sha256(json.dumps(self.configuration(), sort_keys=True, separators=(",", ":")))
 
 
-def _preflight_harness(harness: str, cli_path: str | None) -> str | None:
+def _preflight_harness(
+    harness: str,
+    cli_path: str | None,
+    *,
+    endpoint: LLMEndpoint | None = None,
+) -> str | None:
     if harness == "claude":
         from autofa.harness.claude_cli import ensure_claude_auth
 
         resolved = ensure_claude_auth(cli_path=cli_path)
-        if resolved and (problem := _authentication_status(resolved, "claude")):
+        if resolved and (problem := harness_auth_status(resolved, "claude", endpoint=endpoint)):
             raise HarnessNotFoundError(f"Claude Code is unavailable: {problem}")
         return resolved
     if harness == "codex":
         from autofa.harness.model_catalog import _find_codex_cli
 
         resolved = _find_codex_cli(cli_path)
-        if problem := _authentication_status(resolved, "codex"):
+        if problem := harness_auth_status(resolved, "codex", endpoint=endpoint):
             raise HarnessNotFoundError(f"Codex is unavailable: {problem}")
         return resolved
     raise HarnessNotFoundError(f"unsupported Judge endpoint harness: {harness!r}")
@@ -2301,6 +2320,7 @@ async def _run_restricted_session_async(
     thinking: str | None,
     thinking_budget_tokens: int | None,
     max_turns: int | None,
+    endpoint: LLMEndpoint | None = None,
     mode: str = "review",
 ) -> dict[str, Any]:
     directory = autofa_home() / "cache" / "taxonomy-agentic"
@@ -2319,6 +2339,7 @@ async def _run_restricted_session_async(
                     model=model,
                     cli_path=cli_path,
                     effort=effort,
+                    endpoint=endpoint,
                     directory=directory,
                     mode=mode,
                 )
@@ -2376,6 +2397,7 @@ async def _run_codex(
     cli_path: str | None,
     effort: str | None,
     directory: Path,
+    endpoint: LLMEndpoint | None = None,
     mode: str = "review",
 ) -> dict[str, Any]:
     from autofa.harness.codex_app_server import run_codex_turn
@@ -2414,6 +2436,7 @@ async def _run_codex(
         cwd=str(directory),
         cli_path=cli_path,
         effort=None if effort in (None, "default") else effort,
+        endpoint=endpoint,
         tools=tools,
         call_tool=call_tool,
         restricted=True,

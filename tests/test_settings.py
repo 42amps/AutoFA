@@ -468,7 +468,7 @@ def harness_catalog(monkeypatch):
                      supports_effort=False, supports_adaptive_thinking=False),
     ))
 
-    async def load(cli_path=None, *, harness="claude"):
+    async def load(cli_path=None, *, harness="claude", endpoint=None):
         if harness == "codex":
             return ModelCatalog((HarnessModel(
                 "codex-only-model", "Codex model", supports_effort=True,
@@ -810,7 +810,7 @@ def test_new_codex_defaults_use_live_catalog_and_keep_judge_independent(config_f
                      effort_levels=("low", "ultra")),
     ))
 
-    async def load(cli_path=None, *, harness):
+    async def load(cli_path=None, *, harness, endpoint=None):
         calls.append((harness, cli_path))
         return catalog
 
@@ -821,7 +821,7 @@ def test_new_codex_defaults_use_live_catalog_and_keep_judge_independent(config_f
     judge = edit_agent(cfg, SAVE, judge=True)
     assert behavior_judge_settings(judge) == behavior_judge_settings(cfg)
     # A newly advertised model remains selectable without another preset change.
-    changed = edit_agent(judge, "\t" + RIGHT * 2 + SAVE)
+    changed = edit_agent(judge, "\t\t" + RIGHT * 2 + SAVE)
     assert changed.model == "future-codex-model"
     assert changed.behavior_judge_model == cfg.behavior_judge_model
     assert changed == load_config()
@@ -832,7 +832,7 @@ def test_new_codex_defaults_use_live_catalog_and_keep_judge_independent(config_f
 def test_switch_to_codex_prefers_role_model_over_cli_default(
     config_file, harness_catalog, monkeypatch, judge,
 ):
-    async def load(cli_path=None, *, harness):
+    async def load(cli_path=None, *, harness, endpoint=None):
         assert harness == "codex"
         return ModelCatalog(tuple(
             HarnessModel(model, model, supports_effort=True,
@@ -868,7 +868,7 @@ def test_harness_switch_uses_saved_profile_defaults_for_custom_deployments(
     save_config(config_file)
     configured = load_config()
 
-    async def load(cli_path=None, *, harness):
+    async def load(cli_path=None, *, harness, endpoint=None):
         # The runtime does not advertise the private deployment.
         return ModelCatalog((HarnessModel("runtime-default", "Runtime default"),))
 

@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import threading
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +26,7 @@ from autofa.harness.codex_app_server import (
     run_codex_turn,
 )
 from autofa.harness.usage import CodexUsage
+from autofa.llm.endpoints import LLMEndpoint
 from autofa.mcp import runtime, server
 from autofa.metrics import claim_compiler
 from autofa.session.usage import usage_summary
@@ -250,6 +253,127 @@ def _compact_args(fake_codex, **overrides):
         "cli_path": str(fake_codex[0]),
         **overrides,
     }
+
+
+def test_endpoint_environment_is_private_and_never_persists_secret(tmp_path, monkeypatch):
+    env_var = "SHARED_LLM_ENV"
+    value = "endpoint-value-that-must-not-be-written"
+    monkeypatch.setenv(env_var, value)
+    home = tmp_path / "codex-home"
+
+    environment = codex_app_server._prepare_endpoint_environment(
+        LLMEndpoint("https://gateway.example/v1", env_var, "", {}),
+        home,
+    )
+
+    document = tomllib.loads((home / "config.toml").read_text())
+    assert document == {
+        "model_provider": "autofa",
+        "model_providers": {
+            "autofa": {
+                "name": "AutoFA endpoint",
+                "base_url": "https://gateway.example/v1",
+                "env_key": env_var,
+                "wire_api": "responses",
+            }
+        },
+    }
+    assert value not in (home / "config.toml").read_text()
+    assert environment["CODEX_HOME"] == str(home)
+    assert environment[env_var] == value
+    assert os.stat(home).st_mode & 0o777 == 0o700
+    assert os.stat(home / "config.toml").st_mode & 0o777 == 0o600
+
+
+def test_endpoint_environment_uses_hub_alias_when_set(tmp_path, monkeypatch):
+    hub_var = "INFERENCE_HUB_API_KEY"
+    alias_var = "INFERENCE_API_KEY"
+    monkeypatch.delenv(hub_var, raising=False)
+    monkeypatch.setenv(alias_var, "sandbox-hub-value")
+    home = tmp_path / "codex-home"
+
+    environment = codex_app_server._prepare_endpoint_environment(
+        LLMEndpoint("https://gateway.example/v1", hub_var, "", {}),
+        home,
+    )
+
+    document = tomllib.loads((home / "config.toml").read_text())
+    assert document["model_providers"]["autofa"]["env_key"] == alias_var
+    assert "sandbox-hub-value" not in (home / "config.toml").read_text()
+    assert environment[alias_var] == "sandbox-hub-value"
+
+
+def test_endpoint_without_auth_uses_process_only_placeholder(tmp_path):
+    home = tmp_path / "codex-home"
+    environment = codex_app_server._prepare_endpoint_environment(
+        LLMEndpoint("http://localhost:8000/v1", "none", "", {}),
+        home,
+    )
+
+    document = tomllib.loads((home / "config.toml").read_text())
+    assert document["model_providers"]["autofa"]["env_key"] == "AUTOFA_CODEX_NO_AUTH"
+    assert environment["AUTOFA_CODEX_NO_AUTH"] == "autofa"
+
+
+def test_endpoint_discovery_reuses_external_cache_home_while_judges_are_isolated(
+    fake_codex, tmp_path, monkeypatch,
+):
+    autofa_root = tmp_path / "autofa-home"
+    monkeypatch.setenv("AUTOFA_HOME", str(autofa_root))
+    env_var = "SHARED_LLM_ENV"
+    monkeypatch.setenv(env_var, "test-endpoint-value")
+    endpoint = LLMEndpoint("https://gateway.example/v1", env_var, "", {})
+    homes = []
+    prepare = codex_app_server._prepare_endpoint_environment
+
+    def observe(selected_endpoint, home):
+        homes.append(home)
+        return prepare(selected_endpoint, home)
+
+    monkeypatch.setattr(codex_app_server, "_prepare_endpoint_environment", observe)
+    for restricted in (False, False, True, True):
+        result = asyncio.run(
+            run_codex_turn(
+                **_args(
+                    fake_codex,
+                    prompt="plain",
+                    restricted=restricted,
+                    endpoint=endpoint,
+                )
+            )
+        )
+        assert result.status == "completed"
+
+    workspace = fake_codex[0].parent
+    assert homes[0] == homes[1]
+    assert homes[0].is_relative_to(autofa_root / "cache" / "codex-homes")
+    assert not (workspace / ".codex").exists()
+    assert homes[2] != homes[3]
+    assert all(home.name.startswith(".codex-state-") for home in homes[2:])
+    assert homes[0].is_dir()
+    assert all(not home.exists() for home in homes[2:])
+
+
+def test_isolated_endpoint_failure_cleans_up_state_directory(fake_codex, monkeypatch):
+    env_var = "MISSING_LLM_ENV"
+    monkeypatch.delenv(env_var, raising=False)
+    workspace = fake_codex[0].parent
+    before = {path.name for path in workspace.iterdir()}
+
+    with pytest.raises(RuntimeError, match=env_var):
+        asyncio.run(
+            run_codex_turn(
+                **_args(
+                    fake_codex,
+                    prompt="plain",
+                    restricted=True,
+                    endpoint=LLMEndpoint("https://gateway.example/v1", env_var, "", {}),
+                )
+            )
+        )
+
+    after = {path.name for path in workspace.iterdir()}
+    assert after == before
 
 
 def _pending(operation, fake_codex, monkeypatch, **overrides):

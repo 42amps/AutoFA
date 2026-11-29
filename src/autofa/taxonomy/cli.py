@@ -1124,7 +1124,11 @@ def _preflight_classifier(
 
         agentic = classifier.agentic_provider
         if isinstance(agentic, AgenticClassificationProvider):
-            resolved = _preflight_harness(agentic.harness, agentic.cli_path)
+            resolved = _preflight_harness(
+                agentic.harness,
+                agentic.cli_path,
+                **({"endpoint": agentic.endpoint} if agentic.endpoint is not None else {}),
+            )
             if resolved != agentic.cli_path:
                 classifier.agentic_provider = replace(agentic, cli_path=resolved)
 

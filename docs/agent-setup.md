@@ -121,7 +121,9 @@ The canonical package is `agent-skills/autofa-driver/`. Do not copy it into repo
 ## Check access and continue
 
 Follow [model setup](../agent-skills/autofa-driver/references/model-setup.md) for harness, judge
-and detector LLM endpoint choices. Reuse configured/authenticated harnesses; status commands such as
+and detector LLM endpoint choices. Reuse configured endpoints and authenticated harnesses.
+Codex defaults to the detector/shared endpoint and therefore does not need `codex login`;
+account login is used only when `codex_auth = "login"`. Status commands such as
 `codex login status` and `claude auth status` do not establish model access or quota. If the
 selected CLI is missing, install it through its official supported method. See
 [configuration](configuration.md#credentials-and-harness-selection) for executable overrides

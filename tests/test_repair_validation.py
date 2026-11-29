@@ -90,10 +90,13 @@ def test_retry_recomputes_incomplete_review_count_over_preserved_full_cohort():
 @pytest.mark.parametrize("saved,retried,match", [
     ({}, {"claim_hash": "changed"}, "claim_hash"),
     ({"judge_thinking_budget_tokens": 2048}, {}, "judge_thinking_budget_tokens"),
+    ({"judge_endpoint": "https://a.example/v1"}, {"judge_endpoint": "https://b.example/v1"},
+     "judge_endpoint"),
     ({"judge_evidence_version": "original"}, {"evidence_version": None}, "judge_evidence_version"),
     ({"judge_evidence_version": "original"}, {"evidence_version": "other"},
      "judge_evidence_version"),
-], ids=["changed_claim", "unknown_vs_explicit_setting", "missing_evidence", "changed_evidence"])
+], ids=["changed_claim", "unknown_vs_explicit_setting", "changed_endpoint", "missing_evidence",
+        "changed_evidence"])
 def test_retry_refuses_changed_or_unknown_review_provenance(saved, retried, match):
     before, fresh = _reviews()
     before.update(saved)
