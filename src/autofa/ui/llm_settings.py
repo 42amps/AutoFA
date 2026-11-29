@@ -184,10 +184,17 @@ class _AgentForm:
 
     async def load_models(self, harness):
         cli_path = harness_cli(self.original, harness)
-        endpoint = harness_endpoint(
-            replace(self.original, codex_auth=self.codex_auth.value),
-            harness,
-        )
+        try:
+            endpoint = harness_endpoint(
+                replace(self.original, codex_auth=self.codex_auth.value),
+                harness,
+            )
+        except ValueError as exc:
+            if self.active_harness == harness:
+                self.catalog, self.loading = ModelCatalog(error=str(exc)), False
+                self.error = str(exc)
+                self.app.invalidate()
+            return
         catalog = await load_model_catalog_async(
             cli_path, harness=harness, endpoint=endpoint
         )
@@ -228,8 +235,10 @@ class _AgentForm:
             self.start_loading()
 
     def change_codex_auth(self):
+        self.error = ""
         self.catalogs.pop("codex", None)
         if self.active_harness == "codex":
+            self.loading = True
             self.start_loading()
 
     def selected_model_id(self):
@@ -394,6 +403,8 @@ class _AgentForm:
                 values["codex_auth"] = self.codex_auth.value
             candidate = replace(self.original, **values)
             if candidate != self.original:
+                if self.active_harness == "codex":
+                    harness_endpoint(candidate, "codex")
                 if thinking not in dict(modes):
                     raise ValueError("Choose a thinking setting supported by this model.")
                 if (self.show_effort() and self.selected_model() is not None

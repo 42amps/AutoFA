@@ -913,6 +913,58 @@ def test_freeze_agreement_and_verify_real_run_snapshot(setup_files, tmp_path, mo
     assert (run.run_dir() / "usage_initialization.json").is_file()
 
 
+def test_saved_pre_codex_auth_contract_remains_readable_while_new_launches_stay_strict(
+    setup_files, tmp_path, monkeypatch,
+):
+    from autofa.core.dependencies import digest
+    from autofa.setup_contract import _read_contract
+
+    _, batch = setup_files
+    snapshot = inspect_config(batch, capabilities=["vision"])
+    legacy = dict(snapshot)
+    legacy["settings"] = {
+        key: value for key, value in snapshot["settings"].items() if key != "codex_auth"
+    }
+    legacy["fingerprint"] = digest(
+        {
+            key: legacy[key]
+            for key in ("settings", "execution", "source", "required_capabilities", "runtime")
+        }
+    )
+    run_dir = tmp_path / "saved-run"
+    run_dir.mkdir()
+    contract_path = run_dir / "setup_contract.json"
+    contract_path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    assert required_capabilities(run_dir) == ["vision"]
+    assert _read_contract(contract_path)["settings"]["codex_auth"] == "login"
+
+    # New-launch verification still requires the current strict field set.
+    config = load_autofa_config(batch, load_config(read_only=True))
+    monkeypatch.setenv("AUTOFA_SETUP_CONTRACT", str(contract_path))
+    with pytest.raises(ValueError, match="Invalid setup contract"):
+        validate_launch_contract(config)
+    with pytest.raises(ValueError, match="Invalid setup contract"):
+        prepare_config(batch, contract_path, tmp_path / "prepared")
+
+    # Tampering or omitting non-legacy fields is still rejected.
+    tampered = dict(legacy)
+    tampered["settings"] = {**legacy["settings"], "max_rounds": 99}
+    tampered_path = tmp_path / "tampered.json"
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ValueError, match="fingerprint changed"):
+        _read_contract(tampered_path)
+
+    incomplete = dict(legacy)
+    incomplete["settings"] = {
+        key: value for key, value in legacy["settings"].items() if key != "max_rounds"
+    }
+    incomplete_path = tmp_path / "incomplete.json"
+    incomplete_path.write_text(json.dumps(incomplete), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid setup contract"):
+        _read_contract(incomplete_path)
+
+
 @pytest.mark.parametrize("command", ["inspect", "prepare"])
 def test_classification_config_has_actionable_setup_error_without_side_effects(
     setup_files, tmp_path, capsys, command,

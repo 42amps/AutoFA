@@ -72,12 +72,18 @@ _STDERR_LIMIT_BYTES = 64 * 1024
 _NO_AUTH_ENV = "AUTOFA_CODEX_NO_AUTH"
 
 
-def _persistent_codex_home(cwd: str | None) -> Path:
+def _persistent_codex_home(cwd: str | None, endpoint: LLMEndpoint) -> Path:
     """Store persistent endpoint-mode Codex state outside the agent workspace."""
     from autofa.config import autofa_home
 
     resolved = str(Path(cwd).resolve() if cwd else Path.cwd().resolve())
-    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+    key_env = endpoint.api_key_env.strip()
+    env_key = _NO_AUTH_ENV if key_env == NO_AUTH else (resolve_api_key_env(key_env) or key_env)
+    identity = json.dumps(
+        [resolved, endpoint.base_url.strip().rstrip("/"), env_key],
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     return autofa_home() / "cache" / "codex-homes" / digest
 
 
@@ -302,7 +308,7 @@ class CodexAppServer:
                 home = (
                     Path(self._state_directory.name)
                     if self._state_directory is not None
-                    else _persistent_codex_home(self.cwd)
+                    else _persistent_codex_home(self.cwd, self.endpoint)
                 )
                 environment = _prepare_endpoint_environment(self.endpoint, home)
             self.process = await asyncio.create_subprocess_exec(

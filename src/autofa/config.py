@@ -1120,7 +1120,7 @@ def restore_harness_settings(cfg: Config, run: RunConfig) -> Config:
         "behavior_judge_effort",
         "behavior_judge_thinking_budget_tokens",
     }
-    saved_harness = run.harness_settings.get("harness", run.harness)
+    saved_harness = run.harness_settings.get("harness", getattr(run, "harness", None))
     if "codex_auth" not in run.harness_settings and (
         saved_harness == "codex"
         or run.harness_settings.get("behavior_judge_harness") == "codex"

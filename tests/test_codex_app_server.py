@@ -32,7 +32,7 @@ from autofa.metrics import claim_compiler
 from autofa.session.usage import usage_summary
 
 _SERVER = r"""
-import json, os, sys
+import json, os, sys, tomllib
 def send(obj):
     print(json.dumps(obj), flush=True)
 def event(method, params):
@@ -61,8 +61,21 @@ def finish(text='done'):
         'id': 'answer', 'type': 'agentMessage', 'phase': 'final_answer', 'text': text}})
     event('turn/completed', {'threadId': 'thread-1', 'turn': {
         'id': 'turn-1', 'status': 'completed', 'items': []}})
+startup = {'argv': sys.argv[1:], 'codex_home': os.environ.get('CODEX_HOME')}
+if startup['codex_home']:
+    cfg_path = os.path.join(startup['codex_home'], 'config.toml')
+    if os.path.isfile(cfg_path):
+        with open(cfg_path, 'rb') as cfg_file:
+            cfg = tomllib.load(cfg_file)
+        provider = cfg.get('model_providers', {}).get(cfg.get('model_provider', ''), {})
+        startup['provider'] = {
+            'model_provider': cfg.get('model_provider'),
+            'base_url': provider.get('base_url'),
+            'env_key': provider.get('env_key'),
+            'wire_api': provider.get('wire_api'),
+        }
 with open(os.environ['AUTOFA_TEST_CODEX_LOG'], 'a') as out:
-    out.write(json.dumps({'argv': sys.argv[1:]}) + '\n')
+    out.write(json.dumps(startup) + '\n')
 for line in sys.stdin:
     request = json.loads(line)
     with open(os.environ['AUTOFA_TEST_CODEX_LOG'], 'a') as out:
@@ -352,6 +365,37 @@ def test_endpoint_discovery_reuses_external_cache_home_while_judges_are_isolated
     assert all(home.name.startswith(".codex-state-") for home in homes[2:])
     assert homes[0].is_dir()
     assert all(not home.exists() for home in homes[2:])
+    startups = [message for message in _messages(fake_codex[1]) if "argv" in message]
+    assert [Path(message["codex_home"]) for message in startups] == homes
+    expected_provider = {
+        "model_provider": "autofa",
+        "base_url": "https://gateway.example/v1",
+        "env_key": env_var,
+        "wire_api": "responses",
+    }
+    assert [message["provider"] for message in startups] == [expected_provider] * 4
+
+    # A different endpoint in the same workspace uses a separate persistent home.
+    other_endpoint = LLMEndpoint("https://other-gateway.example/v1", env_var, "", {})
+    result = asyncio.run(
+        run_codex_turn(
+            **_args(
+                fake_codex,
+                prompt="plain",
+                restricted=False,
+                endpoint=other_endpoint,
+            )
+        )
+    )
+    assert result.status == "completed"
+    assert homes[4] != homes[0]
+    assert homes[4].is_relative_to(autofa_root / "cache" / "codex-homes")
+    assert tomllib.loads((homes[0] / "config.toml").read_text())["model_providers"]["autofa"][
+        "base_url"
+    ] == "https://gateway.example/v1"
+    assert tomllib.loads((homes[4] / "config.toml").read_text())["model_providers"]["autofa"][
+        "base_url"
+    ] == "https://other-gateway.example/v1"
 
 
 def test_isolated_endpoint_failure_cleans_up_state_directory(fake_codex, monkeypatch):

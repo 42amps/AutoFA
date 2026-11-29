@@ -215,6 +215,8 @@ def _merge_result(scores: dict, fresh: dict, retained: list[dict], cohort: list[
     metadata.update(
         backend=scores.get("judge_backend"), evidence_version=scores.get("judge_evidence_version")
     )
+    if fresh:
+        metadata.pop("judge_endpoint", None)
     calibrations = {
         row["item_id"]: row
         for row in scores.get("item_calibrations") or []
@@ -633,7 +635,15 @@ def _finalize_one(  # noqa: C901
         scores["behavior_evidence_stale"] = True
     _commit(rt, fn, scores, receipt)
     fresh = {}
-    review_metadata = scores if compatible or not diagnostic_compatible else diagnostic
+    review_metadata = (
+        scores
+        if compatible
+        else diagnostic
+        if diagnostic_compatible
+        else checked_archives[-1]
+        if checked_archives
+        else scores
+    )
     try:
         if pending:
             kwargs = {}
