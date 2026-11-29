@@ -18,9 +18,9 @@ import pytest
 
 from autofa import trace
 from autofa.data import source_export
-from autofa.data.bulk_trace import TraceArchive
+from autofa.data.bulk_trace import TraceArchive, _selection_batches
 from autofa.data.evidence_refs import expand_trace
-from autofa.data.remote_api import DataApiError
+from autofa.data.remote_api import DataApiClient, DataApiError
 from autofa.data.source_errors import SourceDataError
 from autofa.data.source_export import materialize_source_traces, normalize_events
 from autofa.data.source_request_references import (
@@ -275,12 +275,51 @@ def many_compact_records(path, count):
     return records
 
 
-BATCH = 5  # SELECTION_BATCH_SIZE (500) patched down so batching needs only a few rollouts.
+BATCH = 5  # Patch the 500-selector cap so batching needs only a few rollouts.
 
 
 @pytest.fixture
 def small_batches(monkeypatch):
     monkeypatch.setattr("autofa.data.bulk_trace.SELECTION_BATCH_SIZE", BATCH)
+
+
+def test_long_selector_subsets_are_split_by_encoded_url_length(tmp_path, monkeypatch):
+    monkeypatch.setattr("autofa.data.bulk_trace.TRACE_EXPORT_MAX_URL_BYTES", 180)
+    tasks = [f"suite/task with spaces/{i}-" + "x" * 30 for i in range(6)]
+    records = []
+    for task in tasks:
+        item = record(task=task)
+        item["events"] = [item["events"][0], item["events"][-1]]
+        item["calls"] = []
+        item["metadata"].update(n_events=2, n_tool_calls=0)
+        records.append(item)
+    original = tmp_path / "compact.parquet"
+    pq.write_table(pa.Table.from_pylist([{
+        "problem_id": task, "run_idx": 0, "lane": "",
+        "prompt_text": "prompt", "response_text": "summary", "reasoning_text": "",
+    } for task in tasks]), original)
+
+    api = Api(records)
+    result = materialize_source_traces(
+        original, api=api, run_id="run", catalog={"run_id": "run", "n_rollouts": 10000},
+    )
+    identities = [(task, 0) for task in tasks]
+    assert len(api.downloads) > 1
+    assert all(
+        selected is not None
+        and len(DataApiClient.trace_export_url(api, "run", selected).encode("ascii")) <= 180
+        for _, selected in api.downloads
+    )
+    assert [identity for _, selected in api.downloads for identity in selected] == identities
+    assert [
+        (row["problem_id"], row["run_idx"]) for row in pq.read_table(result).to_pylist()
+    ] == identities
+
+
+def test_selection_batches_reject_single_oversized_selector(monkeypatch):
+    monkeypatch.setattr("autofa.data.bulk_trace.TRACE_EXPORT_MAX_URL_BYTES", 80)
+    with pytest.raises(DataApiError, match="safe encoded URL length"):
+        _selection_batches(Api(), "run", [("x" * 100, 0)])
 
 
 @pytest.mark.parametrize("count", [BATCH, 2 * BATCH + 1])

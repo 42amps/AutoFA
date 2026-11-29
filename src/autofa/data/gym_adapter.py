@@ -52,7 +52,7 @@ def load_gym_metadata(dir_path: Path) -> dict[str, Any]:
 def _cache_key(inputs: list[Path], meta_path: Path | None) -> str:
     h = hashlib.sha1()
     # Bump when conversion semantics change so stale flattened parquets rebuild.
-    h.update(b"v6-grader-calls-excluded\n")
+    h.update(b"v7-gym-native-task-identity\n")
     for p in sorted(inputs, key=lambda x: str(x)):
         st = p.stat()
         h.update(str(p.resolve()).encode())
@@ -231,7 +231,7 @@ def _row_from_obj(
     line_no: int,
 ) -> dict[str, Any] | None:
     if "ng_trajectory" in obj:
-        from autofa.data.source_inputs import initial_request
+        from autofa.data.source_inputs import gym_record_task_id, initial_request
         from autofa.data.source_model_calls import recover_calls
         from autofa.data.structured import decode_container
 
@@ -241,7 +241,7 @@ def _row_from_obj(
         calls = decode_container(trajectory.get("model_calls"))
         if not isinstance(calls, list):
             raise ValueError("model_calls must be an array")
-        task = str(obj.get("_ng_task_index", _raw_problem_id(obj) or f"row-{line_no}"))
+        task = gym_record_task_id(obj, fallback=_raw_problem_id(obj) or f"row-{line_no}")
         repeat = _run_idx(obj)
         initial = initial_request(obj, task=task, repeat=repeat)
         recovered = recover_calls(calls)

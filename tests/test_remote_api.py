@@ -155,6 +155,80 @@ def test_artifact_text_hydration_is_bound_to_rollout_identity_and_bytes(monkeypa
         assert "text" not in rejected and "text_error" in rejected
 
 
+def test_rollout_paths_double_encode_slashes_in_task_ids(monkeypatch):
+    client = DataApiClient(API)
+    paths = []
+    monkeypatch.setattr(client, "_get_json", lambda path: paths.append(path) or [])
+    client.get_rollout_artifacts("run", "suite/task-one", 0)
+    assert paths == ["/v1/rollouts/run/suite%252Ftask-one/0/artifacts"]
+
+    text = "1 failed"
+    url = "/v1/rollouts/run/suite%252Ftask-one/0/artifacts/0/text"
+    artifact = {
+        "artifact_idx": 0,
+        "text_url": url,
+        "sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "size_bytes": len(text),
+    }
+    monkeypatch.setattr(client, "_get_json", lambda path: {"text": text})
+    [hydrated] = client.get_rollout_artifact_texts(
+        [artifact], run_id="run", task_id="suite/task-one", repeat=0,
+    )
+    assert hydrated["text"] == text
+
+
+def test_artifact_text_url_may_address_the_run_by_its_uuid(monkeypatch):
+    text = "1 failed"
+    url = "/v1/rollouts/run-uuid/task/2/artifacts/1/text"
+    artifact = {
+        "artifact_idx": 1,
+        "text_url": url,
+        "sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "size_bytes": len(text),
+    }
+    responses = {
+        "/v1/runs/run": {"run_id": "run", "run_uuid": "run-uuid"},
+        url: {"text": text},
+    }
+    client = DataApiClient(API)
+    monkeypatch.setattr(client, "_get_json", responses.__getitem__)
+
+    [hydrated] = client.get_rollout_artifact_texts(
+        [artifact], run_id="run", task_id="task", repeat=2,
+    )
+    [other_rollout] = client.get_rollout_artifact_texts(
+        [artifact], run_id="run", task_id="task", repeat=1,
+    )
+
+    assert hydrated["text"] == text
+    assert "text" not in other_rollout and "text_error" in other_rollout
+
+
+@pytest.mark.parametrize("window", [4, 5, 6, 7])
+def test_raw_record_keeps_characters_cut_by_slice_windows(monkeypatch, window):
+    record = {"text": "é€😀é€😀"}
+    raw = b"x\n" + json.dumps(record, ensure_ascii=False).encode() + b"\n"
+    monkeypatch.setattr("autofa.data.remote_api.RAW_SLICE_BYTES", window)
+
+    def raw_slice(path, params):
+        chunk = raw[params["offset"]:params["offset"] + params["length"]]
+        return {
+            "text": chunk.decode("utf-8", errors="replace"), "length": len(chunk),
+            "eof": params["offset"] + len(chunk) == len(raw),
+        }
+
+    client = DataApiClient(API)
+    monkeypatch.setattr(client, "_get_json", raw_slice)
+    assert client.read_raw_record("run", "source.jsonl:2") == record
+
+
+def test_download_trace_export_rejects_oversized_url(tmp_path, monkeypatch):
+    monkeypatch.setattr("autofa.data.remote_api.TRACE_EXPORT_MAX_URL_BYTES", 120)
+    client = DataApiClient(API)
+    with pytest.raises(ValueError, match="safe encoded URL length"):
+        client.download_trace_export("run", tmp_path / "trace.zip", rollouts=[("x" * 120, 0)])
+
+
 def test_export_retries_timeout_and_busy_service(tmp_path, monkeypatch):
     """Reproduce the overnight timeout followed by the service's busy-export 503."""
     payload = _parquet_bytes()

@@ -23,11 +23,12 @@ import ijson
 
 from autofa.data.execution_policy import is_evaluation_record
 from autofa.data.json_stream import parse_json
-from autofa.data.remote_api import DataApiClient, DataApiError
+from autofa.data.remote_api import RAW_SLICE_BYTES, DataApiClient, DataApiError, whole_characters
 from autofa.data.structured import decode_container, input_view
 from autofa.session.managed_launch import preparation_event
 
 _JSON_CHUNK_BYTES = 64 * 1024
+_RAW_SLICE_BYTES = RAW_SLICE_BYTES
 _REQUEST_FIELDS = {
     "messages": True, "input": True, "tools": True, "instructions": True, "system": True,
 }
@@ -38,6 +39,12 @@ _INPUT_FIELDS = {
     "instance_config": {"problem_info": {
         "instance_id": True, "task_name": True, "problem_statement": True,
     }},
+    "verifier_metadata": {"task_id": True},
+    "task_id": True,
+    "problem_id": True,
+    "task_name": True,
+    "instance_id": True,
+    "_ng_task_id": True,
     "_ng_task_index": True,
     "_ng_rollout_index": True,
     "ng_trajectory": {"model_calls": [{
@@ -212,10 +219,10 @@ def _source_record(
         try:
             with temp.open("wb") as handle:
                 while True:
-                    data = api._get_json(
-                        endpoint, {"path": name, "offset": cursor, "length": _JSON_CHUNK_BYTES},
+                    data = whole_characters(api._get_json(
+                        endpoint, {"path": name, "offset": cursor, "length": _RAW_SLICE_BYTES},
                         on_retry=retrying,
-                    )
+                    ))
                     text = data.get("text") if isinstance(data, dict) else None
                     consumed = data.get("length") if isinstance(data, dict) else None
                     if not isinstance(text, str) or type(consumed) is not int or consumed < 0:
@@ -391,28 +398,100 @@ def _read_input_record(source: Path, offset: int) -> dict[str, Any]:
         ) from exc
 
 
+def _authoritative_gym_identities(record: dict) -> list[str]:
+    """Return authoritative Gym producer task IDs in EvalRDL precedence order."""
+    ng_task = record.get("_ng_task_id")
+    if isinstance(ng_task, dict):
+        ng_task = ng_task.get("task_id")
+    verifier = record.get("verifier_metadata")
+    verifier_task = verifier.get("task_id") if isinstance(verifier, dict) else None
+    candidates = (
+        ng_task,
+        verifier_task,
+        record.get("task_id"),
+        record.get("problem_id"),
+    )
+    return [value for value in candidates if isinstance(value, str) and value.strip()]
+
+
+def gym_task_identities(record: dict, *, expected: str | None = None) -> list[str]:
+    """Return Gym's explicit top-level task identities without truncating slash IDs."""
+    identities = _authoritative_gym_identities(record)
+    instance_id = record.get("instance_id")
+    if isinstance(instance_id, str) and instance_id.strip():
+        identities.append(instance_id)
+    task_name = record.get("task_name")
+    if isinstance(task_name, str) and task_name.strip():
+        if (
+            expected
+            and task_name != expected
+            and task_name.endswith(f"/{expected}")
+        ):
+            task_name = expected
+        identities.append(task_name)
+    return identities
+
+
+def gym_record_task_id(record: dict, *, fallback: str) -> str:
+    """Resolve the canonical task ID for a local Gym ``ng_trajectory`` record."""
+    if authoritative := _authoritative_gym_identities(record):
+        return authoritative[0]
+    config = record.get("instance_config")
+    problem = config.get("problem_info") if isinstance(config, dict) else None
+    has_problem_id = isinstance(problem, dict) and bool(problem.get("instance_id"))
+    if not has_problem_id and (identities := gym_task_identities(record)):
+        return identities[0]
+    task_index = record.get("_ng_task_index")
+    return str(task_index) if task_index is not None else fallback
+
+
 def initial_request(record: dict, *, task: str, repeat: int) -> dict[str, Any]:
     """Select only model-visible input, never problem solutions or grader fields."""
     config = record.get("instance_config") or {}
     problem = config.get("problem_info") or {}
-    identity = problem.get("instance_id")
-    # Terminal Bench raw records namespace instance_id; the API uses task_name.
-    # Accept only this known alias, with no contradictory task_name when present.
-    if identity == f"terminal_bench::{task}" and problem.get("task_name", task) == task:
-        identity = task
-    # NeMo Gym exports can identify tasks by their collection index while
-    # problem_info retains the benchmark's instance ID. Verify the explicit
-    # index, never infer it from row order or merely accept any numeric task ID.
+    # Verify explicit integer collection index; never infer from row order.
     task_index = record.get("_ng_task_index")
-    if type(task_index) is int and task_index >= 0 and str(task_index) == task:
-        identity = task
-    elif identity is None and "_ng_task_index" in record:
-        raise DataApiError("Raw source task identity does not match rollout")
-    if identity is not None and identity != task:
-        raise DataApiError(
-            f"Raw source task identity does not match rollout: expected {task!r}, "
-            f"got {identity!r} (task_name={problem.get('task_name')!r})"
+    index_matches = type(task_index) is int and task_index >= 0 and str(task_index) == task
+    # Authoritative Gym producer IDs (`_ng_task_id`, `verifier_metadata.task_id`,
+    # `task_id`, `problem_id`) outrank legacy `problem_info` and ordinal `_ng_task_index`.
+    # Every top-level Gym identity present must agree with the rollout.
+    if _authoritative_gym_identities(record):
+        top_level = gym_task_identities(record, expected=task)
+        if any(value != task for value in top_level):
+            raise DataApiError(
+                f"Raw source task identity does not match rollout: expected {task!r}, "
+                f"got {top_level!r}"
+            )
+    elif (identity := problem.get("instance_id")) is not None:
+        # Terminal Bench raw records namespace instance_id; the API uses task_name.
+        # Accept only this known alias, with no contradictory task_name when present.
+        if identity == f"terminal_bench::{task}" and problem.get("task_name", task) == task:
+            identity = task
+        # Legacy NeMo Gym exports can identify tasks by their collection index while
+        # problem_info retains the benchmark's instance ID.
+        if index_matches:
+            identity = task
+        if identity != task:
+            raise DataApiError(
+                f"Raw source task identity does not match rollout: expected {task!r}, "
+                f"got {identity!r} (task_name={problem.get('task_name')!r})"
+            )
+    else:
+        # Gym-native rows without authoritative IDs or problem_info: top-level
+        # `task_name` is validated directly; bare flat `instance_id` may also be
+        # addressed by an explicit matching `_ng_task_index`.
+        has_task_name = isinstance(record.get("task_name"), str) and bool(
+            record["task_name"].strip()
         )
+        if not (index_matches and not has_task_name):
+            if top_level := gym_task_identities(record, expected=task):
+                if any(value != task for value in top_level):
+                    raise DataApiError(
+                        f"Raw source task identity does not match rollout: expected {task!r}, "
+                        f"got {top_level!r}"
+                    )
+            elif "_ng_task_index" in record:
+                raise DataApiError("Raw source task identity does not match rollout")
     rollout_index = record.get("_ng_rollout_index")
     if "_ng_rollout_index" in record and (
         type(rollout_index) is not int or rollout_index < 0 or rollout_index != repeat

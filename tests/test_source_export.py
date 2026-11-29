@@ -20,6 +20,7 @@ import pytest
 from autofa.data.evalrdl_efficiency import locate_bulk_indexes
 from autofa.data.remote_api import DataApiClient, DataApiError
 from autofa.data.source_export import (
+    UTF8_SLICE_CACHE_VERSION,
     _get,
     _reuse_raw_downloads,
     materialize_efficiency_tables,
@@ -36,7 +37,10 @@ from support.traces import Api as BulkApi
 from support.traces import compact, fixture, write_trace_archive
 
 
-@pytest.mark.parametrize("change", ["canonical_run_id", "run_id", "generation", "legacy"])
+@pytest.mark.parametrize(
+    "change",
+    ["canonical_run_id", "run_id", "generation", "legacy", "old_adapter", "malformed_adapter"],
+)
 def test_raw_downloads_are_reused_only_for_the_same_run_generation(tmp_path, change):
     old = tmp_path / "source-v13-old"
     inputs = old / "initial-inputs"
@@ -45,8 +49,11 @@ def test_raw_downloads_are_reused_only_for_the_same_run_generation(tmp_path, cha
     raw.write_bytes(b'{"raw": "original"}\n')
     receipt = raw.with_suffix(".sha256")
     receipt.write_text(hashlib.sha256(raw.read_bytes()).hexdigest())
-    manifest = {"base_url": "https://example.test", "run_id": "run", "canonical_run_id": "run",
-                "export_sha256": "subset"}
+    manifest = {
+        "adapter_version": UTF8_SLICE_CACHE_VERSION,
+        "base_url": "https://example.test", "run_id": "run", "canonical_run_id": "run",
+        "export_sha256": "subset",
+    }
     source, generation = {"export_generation": "generation"}, "generation"
     if change == "canonical_run_id":  # Requested by an alias of the same canonical run.
         manifest["run_id"] = "alias"
@@ -56,13 +63,17 @@ def test_raw_downloads_are_reused_only_for_the_same_run_generation(tmp_path, cha
         source, generation = {}, None
     elif change == "run_id":
         manifest["canonical_run_id"] = "different"
+    elif change == "old_adapter":
+        manifest["adapter_version"] = UTF8_SLICE_CACHE_VERSION - 1
+    elif change == "malformed_adapter":
+        manifest["adapter_version"] = str(UTF8_SLICE_CACHE_VERSION)
     (old / "manifest.json").write_text(json.dumps(manifest))
     (old / "source.json").write_text(json.dumps(source))
     dest = tmp_path / "source-v14-new" / "initial-inputs"
     # Another export digest of the same run generation is just a different subset.
     digest = "other" if change in ("canonical_run_id", "legacy") else "subset"
     _reuse_raw_downloads(dest, tmp_path, "https://example.test", "run", digest, generation)
-    if change in ("run_id", "generation", "legacy"):
+    if change in ("run_id", "generation", "legacy", "old_adapter", "malformed_adapter"):
         assert not dest.exists()
         return
     assert (dest / raw.name).samefile(raw)
@@ -200,7 +211,7 @@ class Api:
         if path.startswith("/v1/runs/"):
             return {"run_id": "run"}
         self.requests.append((path, query))
-        assert path.startswith("/v1/rollouts/run/task%2Fa/0")
+        assert path.startswith("/v1/rollouts/run/task%252Fa/0")
         return self.meta
 
 
@@ -539,7 +550,7 @@ def test_agent_fetch_is_explicit_scoped_cached_and_does_not_mutate_inputs(
         assert result["value"][0]["reader"] == "reader-v2"
         assert result["resource_metadata"] == {"n": 1}
         assert "SECRET" not in json.dumps(result)
-    assert calls == ["/v1/rollouts/run/task%2Fa/0/provenance"]
+    assert calls == ["/v1/rollouts/run/task%252Fa/0/provenance"]
     assert imported_item == original
     assert tools_data.get_trace_record("a", section="provenance")["value"] == []
 
@@ -577,7 +588,7 @@ def test_agent_fetch_reports_absence_or_failure_and_only_caches_absence(
         else:
             assert result["ok"] and result["availability"]["status"] == "unavailable"
     assert len(calls) == (2 if status == 503 else 1)
-    assert calls[0] == "/v1/rollouts/run/task%2Fa/0/edges"
+    assert calls[0] == "/v1/rollouts/run/task%252Fa/0/edges"
 
 
 @pytest.mark.parametrize("change", ["origin", "identity", "revision", "source"])
@@ -608,7 +619,7 @@ def test_new_export_revision_does_not_reuse_older_supplemental_metadata(imported
     imported_item["response_text"] = json.dumps(envelope)
     second = tools_data.get_trace_record("a", section="prompt_summaries", fetch_missing=True)
     assert first["value"] != second["value"] and len(calls) == 2
-    assert calls[0] == "/v1/rollouts/run/task%2Fa/0/prompts"
+    assert calls[0] == "/v1/rollouts/run/task%252Fa/0/prompts"
 
 
 def test_on_demand_reader_reuses_exported_metadata_without_source_access(tmp_path):

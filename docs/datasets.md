@@ -125,8 +125,8 @@ Remote runs load original event text and full tool arguments by default. AutoFA
 downloads `GET /v1/runs/{run_id}/export/trace`, then joins its Parquet tables locally
 using rollout, agent, conversation lane, event, and part/call identities. A confirmed
 complete run uses one export. Subsets, including runs whose total rollout count is
-unknown, use explicit selections of at most 500 rollouts per request. Completed
-batches are reused on retry.
+unknown, use explicit selections bounded by both 500 rollouts and the encoded request
+URL length. Completed batches are reused on retry.
 The compact `/export/autofa` Parquet supplies labels and input text, with a separate
 checked source cache and `manifest.json`. Large trace tables are indexed on disk
 so importing a run does not load all of its text into memory. Grader/verdict lanes

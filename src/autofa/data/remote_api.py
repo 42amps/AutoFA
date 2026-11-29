@@ -30,6 +30,9 @@ from autofa.defaults import default_value
 DEFAULT_DATA_API_BASE_URL = default_value("data_api_base_url")
 # The first versioned cache follows EvalRDL's uncapped, lane-aware export.
 REMOTE_EXPORT_CACHE_VERSION = 2
+TRACE_EXPORT_MAX_ROLLOUTS = 500
+# Leave room below common 8 KiB request-line limits for the HTTP method and version.
+TRACE_EXPORT_MAX_URL_BYTES = 7000
 log = logging.getLogger(__name__)
 _RETRYABLE_HTTP_STATUS = {408, 429, 500, 502, 503, 504}
 _TRANSPORT_ERRORS = (
@@ -52,6 +55,37 @@ _SIDECAR_RUN_KEYS = (
     "source_format",
     "binding_version",
 )
+# The raw-slice endpoint serves at most 1 MiB per request.
+RAW_SLICE_BYTES = 1024 * 1024
+
+
+def encode_rollout_identity(run_id: str, task_id: str, repeat: str | int) -> str:
+    """Encode rollout path segments with double-encoded slashes for API routing."""
+    # The API front end decodes %2F before routing; its own rollout URLs carry %252F.
+    return "/".join(
+        urllib.parse.quote(str(value), safe="").replace("%2F", "%252F")
+        for value in (run_id, task_id, repeat)
+    )
+
+
+def whole_characters(data: Any) -> Any:
+    """Drop a multi-byte character cut by the end of a raw-slice window.
+
+    The endpoint decodes each byte window with ``errors="replace"``, so a window
+    ending inside a character returns one trailing U+FFFD for its 1-3 bytes, and the
+    next window would start mid-character. Report only the complete characters so
+    the next window re-reads the cut bytes. A genuine trailing U+FFFD is re-read too.
+    """
+    if not isinstance(data, dict) or data.get("eof"):
+        return data
+    text, length = data.get("text"), data.get("length")
+    if not isinstance(text, str) or type(length) is not int or not text.endswith("\ufffd"):
+        return data
+    whole = text[:-1]
+    cut = length - len(whole.encode("utf-8"))
+    if not whole or not 1 <= cut <= 3:
+        return data
+    return {**data, "text": whole, "length": length - cut}
 
 
 class _ArtifactRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -83,6 +117,7 @@ class DataApiClient:
         self.base_url = validate_service_address(base_url, name="EvalRDL remote server")
         self.timeout = timeout
         self.max_attempts = max(1, max_attempts)
+        self._run_aliases: dict[str, frozenset[str]] = {}
 
     def _request_with_retries(
         self, operation: Callable[[], Any], *, label: str,
@@ -202,11 +237,17 @@ class DataApiClient:
             raise DataApiError(f"Expected object from /v1/runs/{run_id}")
         return data
 
+    def run_aliases(self, run_id: str) -> frozenset[str]:
+        """Every address of a run: the requested ID, its short ID, and its UUID."""
+        if run_id not in self._run_aliases:
+            run = self.get_run(run_id)
+            ids = (v for v in (run.get("run_id"), run.get("run_uuid")) if isinstance(v, str) and v)
+            self._run_aliases[run_id] = frozenset({run_id, *ids})
+        return self._run_aliases[run_id]
+
     @staticmethod
     def _rollout_identity(run_id: str, task_id: str, repeat: str | int) -> str:
-        return "/".join(
-            urllib.parse.quote(str(value), safe="") for value in (run_id, task_id, repeat)
-        )
+        return encode_rollout_identity(run_id, task_id, repeat)
 
     def get_trace_resource(
         self, run_id: str, task_id: str, repeat: int, resource: str,
@@ -257,7 +298,13 @@ class DataApiClient:
                     raise DataApiError("Artifact does not expose an integer artifact_idx")
                 expected_url = f"/v1/rollouts/{identity}/artifacts/{artifact_idx}/text"
                 if text_url != expected_url:
-                    raise DataApiError("Artifact text_url does not match its rollout identity")
+                    expected_urls = {
+                        f"/v1/rollouts/{self._rollout_identity(run, task_id, repeat)}"
+                        f"/artifacts/{artifact_idx}/text"
+                        for run in self.run_aliases(run_id)
+                    }
+                    if text_url not in expected_urls:
+                        raise DataApiError("Artifact text_url does not match its rollout identity")
                 expected_sha256 = item.get("sha256")
                 expected_size = item.get("size_bytes")
                 if (
@@ -310,10 +357,10 @@ class DataApiClient:
         chunks: list[str] = []
         consumed = 0
         while consumed < max_bytes:
-            length = min(1024 * 1024, max_bytes - consumed)
-            data = self._get_json(
+            length = min(RAW_SLICE_BYTES, max_bytes - consumed)
+            data = whole_characters(self._get_json(
                 endpoint, {"path": path, "offset": offset + consumed, "length": length},
-            )
+            ))
             if not isinstance(data, dict) or not isinstance(data.get("text"), str):
                 raise DataApiError(f"Expected text from {endpoint}")
             chunks.append(data["text"])
@@ -405,10 +452,24 @@ class DataApiClient:
         rollouts: list[tuple[str, int]] | None = None,
     ) -> Path:
         """Download the run's trace tables ZIP, restarting interrupted transfers."""
-        if rollouts is not None and not 1 <= len(rollouts) <= 500:
-            raise ValueError("Trace export selects between 1 and 500 rollouts")
+        if rollouts is not None and not 1 <= len(rollouts) <= TRACE_EXPORT_MAX_ROLLOUTS:
+            raise ValueError(
+                f"Trace export selects between 1 and {TRACE_EXPORT_MAX_ROLLOUTS} rollouts"
+            )
+        if (
+            rollouts is not None
+            and len(self.trace_export_url(run_id, rollouts).encode("ascii"))
+            > TRACE_EXPORT_MAX_URL_BYTES
+        ):
+            raise ValueError("Trace export selection exceeds the safe encoded URL length")
         query = {"rollout": [f"{task}:{repeat}" for task, repeat in rollouts]} if rollouts else None
         return self._download_export(run_id, "trace", dest, progress=progress, query=query)
+
+    def trace_export_url(self, run_id: str, rollouts: list[tuple[str, int]]) -> str:
+        """Build the encoded URL used for one selected trace export."""
+        query = {"rollout": [f"{task}:{repeat}" for task, repeat in rollouts]}
+        run = urllib.parse.quote(run_id, safe="")
+        return DataApiClient._url(self, f"/v1/runs/{run}/export/trace", query)
 
     def _download_export(
         self, run_id: str, name: str, dest: Path, *,
