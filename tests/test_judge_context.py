@@ -21,6 +21,11 @@ class _Model:
         return dict(self.fields)
 
 
+class _NoAuthProvider(OpenAIProvider):
+    def ensure_api_key(self) -> None:
+        pass
+
+
 def _endpoint(monkeypatch: pytest.MonkeyPatch, models: list[_Model] | Exception) -> list[str]:
     calls: list[str] = []
 
@@ -37,8 +42,10 @@ def _endpoint(monkeypatch: pytest.MonkeyPatch, models: list[_Model] | Exception)
 
 
 def _provider() -> OpenAIProvider:
-    return OpenAIProvider(
-        endpoint="https://judge.example/v1", api_key="secret", model="azure/openai/judge"
+    return _NoAuthProvider(
+        endpoint="https://judge.example/v1",
+        model="provider/example-judge",
+        defer_api_key=True,
     )
 
 
@@ -52,7 +59,7 @@ def test_window_size_leaves_room_for_instructions_and_tokenizer_variance() -> No
 def test_endpoint_input_limit_sizes_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
     _endpoint(monkeypatch, [
         _Model(id="other", max_input_tokens=8_000),
-        _Model(id="azure/openai/judge", max_input_tokens=1_050_000, max_output_tokens=128_000),
+        _Model(id="provider/example-judge", max_input_tokens=1_050_000, max_output_tokens=128_000),
     ])
 
     budget = judge_context.resolve_window_budget(None, _provider())
@@ -63,7 +70,9 @@ def test_endpoint_input_limit_sizes_the_window(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_explicit_window_size_skips_the_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _endpoint(monkeypatch, [_Model(id="azure/openai/judge", max_input_tokens=1_000_000)])
+    calls = _endpoint(monkeypatch, [
+        _Model(id="provider/example-judge", max_input_tokens=1_000_000)
+    ])
 
     budget = judge_context.resolve_window_budget(700_000, _provider())
 
@@ -72,7 +81,7 @@ def test_explicit_window_size_skips_the_endpoint(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize("models", [
-    [_Model(id="azure/openai/judge")],
+    [_Model(id="provider/example-judge")],
     [_Model(id="another-model", max_input_tokens=1_000_000)],
     RuntimeError("models endpoint unavailable"),
 ])

@@ -199,7 +199,7 @@ def test_incompatible_results_do_not_vote_together(tmp_path: Path) -> None:
 def test_judge_configuration_covers_effective_settings_but_not_timeout() -> None:
     row = {
         "_second_pass_method": "off",
-        "judge": {"provider": "chat", "model": "us/azure/openai/gpt-5.6-luna",
+        "judge": {"provider": "chat", "model": "provider/example-judge",
                   "api": "chat_completions", "reasoning_effort": "endpoint_default",
                   "max_tokens": 4096, "base_url": "https://judge.example/v1/",
                   "timeout_seconds": 300},
@@ -308,16 +308,16 @@ def test_review_retry_keeps_one_composed_judge_identity() -> None:
 
 def test_sibling_manifest_settings_keep_same_model_judges_distinct(tmp_path: Path) -> None:
     row = _result_record("same-rollout",
-                         judge={"provider": "chat", "model": "eccn-claude-5-5-sonnet"})
+                         judge={"provider": "chat", "model": "provider/claude-sonnet-5-5"})
     first = _write_jsonl(tmp_path / "first.jsonl", [row])
     second = _write_jsonl(tmp_path / "second.jsonl", [row])
     _write_manifest(first, judge={
-        "provider": "chat", "model": "eccn-claude-5-5-sonnet",
+        "provider": "chat", "model": "provider/claude-sonnet-5-5",
         "base_url": "https://first.example/v1", "api": "chat_completions",
         "reasoning_effort": "high", "max_tokens": 4096,
     })
     _write_manifest(second, second_pass="llm", judge={
-        "provider": "chat", "model": "eccn-claude-5-5-sonnet",
+        "provider": "chat", "model": "provider/claude-sonnet-5-5",
         "base_url": "https://second.example/v1", "api": "responses",
         "reasoning_effort": "medium", "max_tokens": 8192,
     })
