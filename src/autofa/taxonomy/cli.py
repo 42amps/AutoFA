@@ -57,6 +57,7 @@ from .pipeline import (
 )
 from .providers import (
     OpenAIProvider,
+    ProviderAnswerError,
     ProviderError,
     effective_reasoning_effort,
     image_input_is_unsupported,
@@ -78,6 +79,8 @@ _ERRORS = (OSError, DataApiError, SourceDataError, ProviderError, ValueError, Ru
 DEFAULT_PER_RUN = 10
 JUDGE_TIMEOUT_SECONDS = 300.0
 JUDGE_PROBE_TIMEOUT_SECONDS = 30.0
+# Probes never retry transport errors, but a reachable judge can still return malformed JSON.
+JUDGE_PROBE_ANSWER_ATTEMPTS = 3
 DATA_API_TIMEOUT_SECONDS = 120.0
 DEFAULT_WORKERS = 4
 # Judge errors that every remaining rollout would repeat.
@@ -1149,7 +1152,7 @@ def _check_judge(provider: OpenAIProvider) -> None:
         "criteria": {"OK": "The connection works.", "FAILED": "Something is wrong."},
     }
     try:
-        probe.evaluate("The connection works.", {"probe": question})
+        _probe_evaluate(probe, "The connection works.", {"probe": question})
     except ProviderError as exc:
         if isinstance(exc.__cause__, (TimeoutError, openai.APITimeoutError)):
             return
@@ -1160,7 +1163,8 @@ def _check_judge(provider: OpenAIProvider) -> None:
     if not provider.supports_images:
         return
     try:
-        probe.evaluate(
+        _probe_evaluate(
+            probe,
             "An image is attached.",
             {"probe": {**question, "instructions": "Choose OK if you can see the image."}},
             images=[_probe_image()],
@@ -1174,6 +1178,21 @@ def _check_judge(provider: OpenAIProvider) -> None:
         raise ProviderError(
             f"judge {provider.model} image probe failed: {exc}"
         ) from exc
+
+
+def _probe_evaluate(probe: OpenAIProvider, state: Any, questions: dict[str, Any],
+                    **kwargs: Any) -> Any:
+    for attempt in range(JUDGE_PROBE_ANSWER_ATTEMPTS):
+        try:
+            return probe.evaluate(state, questions, **kwargs)
+        except ProviderError as exc:
+            malformed = (
+                isinstance(exc, ProviderAnswerError)
+                or isinstance(exc.__cause__, json.JSONDecodeError)
+            ) and not image_input_is_unsupported(exc)
+            if not malformed or attempt + 1 == JUDGE_PROBE_ANSWER_ATTEMPTS:
+                raise
+    raise AssertionError("judge probe retry loop exhausted unexpectedly")
 
 
 def _probe_image() -> dict[str, Any]:

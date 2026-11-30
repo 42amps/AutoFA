@@ -174,13 +174,12 @@ def test_same_model_judge_configurations_are_separate_views(tmp_path, parent) ->
 
     facets = classification_facets([results])
 
-    assert len(facets["judges"]) == 2
-    assert all(view.startswith("judge;api=") for view in facets["judges"])
+    assert facets["judges"] == ["Judge (chat_completions)", "Judge (responses)"]
     with pytest.raises(ValueError, match="Available judges"):
         cohort_from_classifications([results], judge="judge")
     selected = cohort_from_classifications(
         [results], labels=["Y"],
-        judge=next(view for view in facets["judges"] if "api=responses" in view),
+        judge="Judge (responses)",
     )
     assert selected.identities() == [("same", 0)]
 

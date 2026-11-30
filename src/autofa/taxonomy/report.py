@@ -592,17 +592,104 @@ def _judge_display_name(model: str | None) -> str:
     return " ".join(words)
 
 
+# Settings that may tell same-model judges apart, in display order.
+_JUDGE_NAME_SETTINGS = (
+    "reasoning",
+    "first_pass",
+    "second_pass",
+    "first_pass_max_turns",
+    "second_pass_max_turns",
+    "first_pass_model",
+    "second_pass_model",
+    "api",
+    "max_tokens",
+    "endpoint",
+)
+
+
+def _configuration_settings(configuration: str) -> dict[str, str]:
+    current, marker, parent = configuration.partition(";parent_configuration=")
+    settings = dict(part.split("=", 1) for part in current.split(";")[1:] if "=" in part)
+    if marker:
+        _, endpoint_marker, endpoint = parent.rpartition(";endpoint=")
+        if endpoint_marker:
+            settings["endpoint"] = endpoint
+    return settings
+
+
+def _judge_setting_label(key: str, value: str, settings: dict[str, str]) -> str:
+    if key.endswith("_max_turns"):
+        prefix = key.removesuffix("_max_turns")
+        semantics = settings.get(f"{prefix}_budget_semantics")
+        unit = "calls" if semantics == "investigation_calls_v1" else "turns"
+        label = f"no {unit[:-1]} limit" if value == "unspecified" else f"{value} {unit}"
+        return label if key.startswith("first_pass") else f"review {label}"
+    if key.endswith("_model"):
+        return _judge_display_name(value)
+    if key == "reasoning":
+        return f"{value} reasoning"
+    if key in {"first_pass", "second_pass"}:
+        return f"{key.replace('_', ' ')} {value}"
+    if key == "max_tokens":
+        return f"{value} max tokens"
+    return value
+
+
+def _judge_setting_identity(key: str, settings: dict[str, str]) -> tuple[str, ...]:
+    value = settings.get(key, "unspecified")
+    if key.endswith("_max_turns"):
+        prefix = key.removesuffix("_max_turns")
+        return value, settings.get(f"{prefix}_budget_semantics", "legacy_turns")
+    return (value,)
+
+
 def _judge_names(judgments: list[dict[str, Any]]) -> dict[str, str]:
-    """Name judge configurations without collisions."""
+    """Name judge configurations without collisions; full settings stay in provenance."""
     candidates: dict[str, Counter[tuple[Any, Any]]] = defaultdict(Counter)
+    semantics: dict[str, dict[str, str]] = defaultdict(dict)
     for item in judgments:
-        candidates[str(item["judge_configuration"])][
+        configuration = str(item["judge_configuration"])
+        candidates[configuration][
             (item.get("judge_model"), item.get("judge_reasoning_effort"))
         ] += 1
+        for key in ("first_pass_budget_semantics", "second_pass_budget_semantics"):
+            value = item.get(key)
+            if value and key not in semantics[configuration]:
+                semantics[configuration][key] = str(value)
     models = {config: counts.most_common(1)[0][0] for config, counts in candidates.items()}
     names = {config: _judge_display_name(model) for config, (model, _) in models.items()}
+    groups: dict[str, list[str]] = defaultdict(list)
+    for config, name in names.items():
+        groups[name].append(config)
+    for name, configs in groups.items():
+        if len(configs) == 1:
+            continue
+        settings = {
+            config: {**_configuration_settings(config), **semantics[config]}
+            for config in configs
+        }
+        differing = [
+            key
+            for key in _JUDGE_NAME_SETTINGS
+            if len({_judge_setting_identity(key, values) for values in settings.values()}) > 1
+        ]
+        for config in configs:
+            details = [
+                _judge_setting_label(
+                    key, settings[config].get(key, "unspecified"), settings[config]
+                )
+                for key in differing
+            ]
+            if details:
+                names[config] = f"{name} ({', '.join(details)})"
     counts = Counter(names.values())
-    return {config: name if counts[name] == 1 else config for config, name in names.items()}
+    seen: Counter[str] = Counter()
+    for config in sorted(names):
+        name = names[config]
+        if counts[name] > 1:
+            seen[name] += 1
+            names[config] = f"{name} #{seen[name]}"
+    return names
 
 
 def _judge_details(
@@ -839,6 +926,7 @@ def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
             or first_pass.get("model")
             or first_pass_receipts.get("model")
         ),
+        "first_pass_budget_semantics": first_pass_receipts.get("tool_budget_semantics"),
         "second_pass_method": second_pass_method,
         "second_pass_harness": second_pass_receipts.get("harness"),
         "second_pass_model": (
@@ -850,6 +938,7 @@ def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
                 else None
             )
         ),
+        "second_pass_budget_semantics": second_pass_receipts.get("tool_budget_semantics"),
         "second_pass_max_turns": _agentic_review_limit(second_pass_receipts),
         "judge_configuration": _judge_configuration(row),
         "judge_rationale": judge_trace.get("rationale"),

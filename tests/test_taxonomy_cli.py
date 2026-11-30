@@ -1115,12 +1115,17 @@ def test_rejected_judge_fails_before_any_download(monkeypatch, tmp_path, capsys)
 
 
 def test_judge_preflight_tolerates_slow_judges(monkeypatch) -> None:
+    calls = []
+
     def slow(self, state, questions, *, images=None):
+        calls.append(images)
         raise cli.ProviderError("judge request failed") from TimeoutError()
 
     monkeypatch.setattr(cli.OpenAIProvider, "evaluate", slow)
 
     cli._check_judge(cli.OpenAIProvider(endpoint=JUDGE_URL, api_key="secret", model="judge"))
+
+    assert calls == [None]
 
 
 def test_judge_preflight_marks_rejected_image_input_as_text_only(monkeypatch) -> None:
@@ -1158,6 +1163,94 @@ def test_judge_preflight_does_not_hide_transient_image_errors(monkeypatch) -> No
         cli._check_judge(provider)
 
     assert provider.supports_images is True
+
+
+def test_judge_preflight_retries_malformed_probe_answers(monkeypatch) -> None:
+    calls = []
+
+    def evaluate(self, state, questions, *, images=None):
+        calls.append(bool(images))
+        if not images and calls.count(False) < 3:
+            try:
+                json.loads('{"answers": {"probe": "The "OK" choice"}}')
+            except json.JSONDecodeError as exc:
+                raise cli.ProviderError(f"model response was not JSON: {exc}") from exc
+        return {}
+
+    monkeypatch.setattr(cli.OpenAIProvider, "evaluate", evaluate)
+    provider = cli.OpenAIProvider(endpoint=JUDGE_URL, api_key="secret", model="judge")
+
+    cli._check_judge(provider)
+
+    assert calls == [False, False, False, True]
+    assert provider.supports_images is True
+
+
+def test_judge_preflight_retries_contract_invalid_http_answers(monkeypatch) -> None:
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        choice = "INVALID" if len(calls) < 3 else "OK"
+        return SimpleNamespace(
+            error=None,
+            status="completed",
+            output_text=json.dumps({
+                "answers": {
+                    "probe": {
+                        "type": "choice",
+                        "choice": choice,
+                        "alternatives": [],
+                        "rationale": "probe response",
+                    }
+                }
+            }),
+            output=[],
+            usage=None,
+            model="judge",
+        )
+
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr("autofa.llm.hub.make_hub_client", lambda **kwargs: client)
+    provider = cli.OpenAIProvider(
+        endpoint=JUDGE_URL, api_key="secret", model="judge", api="responses"
+    )
+
+    cli._check_judge(provider)
+
+    assert len(calls) == 4
+
+
+def test_judge_preflight_fails_after_repeated_malformed_answers(monkeypatch) -> None:
+    calls = []
+
+    def evaluate(self, state, questions, *, images=None):
+        calls.append(images)
+        raise cli.ProviderAnswerError("model response JSON must be an object")
+
+    monkeypatch.setattr(cli.OpenAIProvider, "evaluate", evaluate)
+    provider = cli.OpenAIProvider(endpoint=JUDGE_URL, api_key="secret", model="judge")
+
+    with pytest.raises(cli.ProviderError, match="is not usable"):
+        cli._check_judge(provider)
+
+    assert len(calls) == 3
+
+
+def test_judge_preflight_does_not_retry_causeless_operational_errors(monkeypatch) -> None:
+    calls = []
+
+    def evaluate(self, state, questions, *, images=None):
+        calls.append(images)
+        raise cli.ProviderError("responses judge returned no output text")
+
+    monkeypatch.setattr(cli.OpenAIProvider, "evaluate", evaluate)
+    provider = cli.OpenAIProvider(endpoint=JUDGE_URL, api_key="secret", model="judge")
+
+    with pytest.raises(cli.ProviderError, match="is not usable"):
+        cli._check_judge(provider)
+
+    assert calls == [None]
 
 
 # --- judge profiles recorded with results ---

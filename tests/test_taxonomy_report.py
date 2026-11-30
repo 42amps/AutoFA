@@ -290,6 +290,7 @@ def test_review_retry_keeps_one_composed_judge_identity() -> None:
         **shared, "status": "ok", "judge": {**judge, "model": "review-model"},
         "second_pass": {"method": "agentic", "status": "completed", "receipts": {
             "harness": "codex", "model": "review-model", "max_turns": 32,
+            "tool_budget_semantics": "investigation_calls_v1",
         }},
     }
     failed["judge_configuration"] = report._judge_configuration(failed)
@@ -321,14 +322,113 @@ def test_sibling_manifest_settings_keep_same_model_judges_distinct(tmp_path: Pat
         "reasoning_effort": "medium", "max_tokens": 8192,
     })
 
-    [case] = report.build_report([first, second])["rollouts"]
+    data = report.build_report([first, second])
+    [case] = data["rollouts"]
 
     assert case["judge_count"] == 2
-    assert len({item["judge_configuration"] for item in case["judgments"]}) == 2
+    configurations = {item["judge_configuration"] for item in case["judgments"]}
+    assert len(configurations) == 2
+    assert all(";" not in item["judge_name"] for item in case["judgments"])
+    assert {
+        item["configuration"] for item in data["meta"]["judge_details"]
+    } == configurations
     assert {item["second_pass_method"] for item in case["judgments"]} == {"off", "llm"}
     assert {item["judge_base_url"] for item in case["judgments"]} == {
         "https://first.example/v1", "https://second.example/v1",
     }
+
+
+def test_same_model_judges_get_short_names_from_differing_settings() -> None:
+    prefix = "agentic/gpt-6.1-sol;api=codex_restricted;reasoning=high;first_pass=agentic"
+    limited = (
+        f"{prefix};first_pass_configuration=aaa;first_pass_max_turns=128;"
+        "first_pass_budget_semantics=investigation_calls_v1"
+    )
+    unlimited = (
+        f"{prefix};first_pass_configuration=bbb;first_pass_max_turns=unspecified;"
+        "first_pass_budget_semantics=investigation_calls_v1"
+    )
+    judgments = [
+        {"judge_configuration": limited, "judge_model": "gpt-6.1-sol"},
+        {"judge_configuration": unlimited, "judge_model": "gpt-6.1-sol"},
+        {
+            "judge_configuration": "llm/claude-sonnet-5-5;reasoning=high",
+            "judge_model": "claude-sonnet-5-5",
+        },
+    ]
+
+    names = report._judge_names(judgments)
+
+    assert names[limited] == "GPT-6.1 Sol (128 calls)"
+    assert names[unlimited] == "GPT-6.1 Sol (no call limit)"
+    assert ";" not in names["llm/claude-sonnet-5-5;reasoning=high"]
+
+
+def test_same_model_judge_names_ignore_nested_parent_settings() -> None:
+    parent = (
+        "agentic/gpt-6.1-sol;reasoning=low;first_pass_max_turns=32;"
+        "first_pass_budget_semantics=legacy_turns;endpoint=https://parent.example/v1"
+    )
+    prefix = (
+        "agentic/gpt-6.1-sol;reasoning=high;first_pass=agentic;"
+        "first_pass_budget_semantics=investigation_calls_v1"
+    )
+    first = f"{prefix};first_pass_max_turns=64;parent_configuration={parent};endpoint=current"
+    second = f"{prefix};first_pass_max_turns=128;parent_configuration={parent};endpoint=current"
+
+    names = report._judge_names([
+        {"judge_configuration": first, "judge_model": "gpt-6.1-sol"},
+        {"judge_configuration": second, "judge_model": "gpt-6.1-sol"},
+    ])
+
+    assert names[first] == "GPT-6.1 Sol (64 calls)"
+    assert names[second] == "GPT-6.1 Sol (128 calls)"
+
+
+def test_judge_name_differentiators_format_models_and_legacy_turn_limits() -> None:
+    model_prefix = "llm/gpt-6.1-sol;reasoning=high;first_pass=llm;first_pass_model="
+    model_names = report._judge_names([
+        {
+            "judge_configuration": f"{model_prefix}route/claude-sonnet-5-5",
+            "judge_model": "gpt-6.1-sol",
+        },
+        {
+            "judge_configuration": f"{model_prefix}route/gemini-4-argon",
+            "judge_model": "gpt-6.1-sol",
+        },
+    ])
+    legacy_prefix = "agentic/gpt-6.1-sol;first_pass=agentic;first_pass_max_turns="
+    legacy_names = report._judge_names([
+        {
+            "judge_configuration": f"{legacy_prefix}32",
+            "judge_model": "gpt-6.1-sol",
+        },
+        {
+            "judge_configuration": f"{legacy_prefix}64",
+            "judge_model": "gpt-6.1-sol",
+        },
+    ])
+
+    assert set(model_names.values()) == {
+        "GPT-6.1 Sol (Claude Sonnet 5.5)",
+        "GPT-6.1 Sol (Gemini 4 Argon)",
+    }
+    assert set(legacy_names.values()) == {
+        "GPT-6.1 Sol (32 turns)",
+        "GPT-6.1 Sol (64 turns)",
+    }
+
+
+def test_same_model_judges_differing_only_by_hash_are_numbered() -> None:
+    first = "agentic/gpt-6.1-sol;reasoning=high;first_pass_configuration=aaa"
+    second = "agentic/gpt-6.1-sol;reasoning=high;first_pass_configuration=bbb"
+
+    names = report._judge_names([
+        {"judge_configuration": first, "judge_model": "gpt-6.1-sol"},
+        {"judge_configuration": second, "judge_model": "gpt-6.1-sol"},
+    ])
+
+    assert names == {first: "GPT-6.1 Sol #1", second: "GPT-6.1 Sol #2"}
 
 
 # --- records ---
