@@ -296,6 +296,8 @@ class DataApiClient:
                 artifact_idx = item.get("artifact_idx")
                 if type(artifact_idx) is not int:
                     raise DataApiError("Artifact does not expose an integer artifact_idx")
+                if not isinstance(text_url, str):
+                    raise DataApiError("Artifact does not expose a string text_url")
                 expected_url = f"/v1/rollouts/{identity}/artifacts/{artifact_idx}/text"
                 if text_url != expected_url:
                     expected_urls = {

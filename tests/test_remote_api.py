@@ -155,6 +155,25 @@ def test_artifact_text_hydration_is_bound_to_rollout_identity_and_bytes(monkeypa
         assert "text" not in rejected and "text_error" in rejected
 
 
+@pytest.mark.parametrize("text_url", [[], {}, None, 7])
+def test_malformed_artifact_text_url_does_not_stop_hydration(monkeypatch, text_url):
+    text = "verified failure"
+    valid = {
+        "artifact_idx": 2,
+        "text_url": "/v1/rollouts/run/task/0/artifacts/2/text",
+        "sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "size_bytes": len(text),
+    }
+    client = DataApiClient(API)
+    monkeypatch.setattr(client, "_get_json", lambda path: {"text": text})
+
+    malformed, hydrated = client.get_rollout_artifact_texts(
+        [{**valid, "text_url": text_url}, valid], run_id="run", task_id="task", repeat=0,
+    )
+    assert "text" not in malformed and "text_url" in malformed["text_error"]
+    assert hydrated["text"] == text
+
+
 def test_rollout_paths_double_encode_slashes_in_task_ids(monkeypatch):
     client = DataApiClient(API)
     paths = []
@@ -650,14 +669,16 @@ def test_download_uses_canonical_run_for_provenance_and_passes_explicit_refresh(
     tmp_path, monkeypatch,
 ):
     calls = []
+    run_uuid = "0123456789abcdef" * 2
     _stub_download(monkeypatch, tmp_path, calls=calls, remote_full_traces=False)
     result = remote_runs._download_one(
-        _FakeApi(), "uuid", {"run_id": "canonical", "run_uuid": "uuid"}, force=True,
+        _FakeApi(), run_uuid, {"run_id": "canonical", "run_uuid": run_uuid}, force=True,
     )
     (run_id, options), = calls
     assert run_id == "canonical" and options["force"] is True
     assert result.run_id == "canonical"
     assert result.export_url == f"{API}/v1/runs/canonical/export/autofa"
+    assert result.reference_data()["run_uuid"] == run_uuid
 
 
 # Local rollout exports enter Data API source recovery only with a known identity.

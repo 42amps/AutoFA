@@ -94,6 +94,7 @@ def retain_current_diagnostic_feedback(rt, fn, scores: dict, result: dict) -> di
             or any(previous.get(key) != result.get(key) for key in (
                 "claim_hash", "claim_contract", "judge_policy_hash", "judge_model", "judge_harness",
                 "judge_effort", "judge_thinking", "judge_thinking_budget_tokens",
+                "judge_endpoint",
             ))):
         return result
     current_ids = {row["item_id"] for row in result.get("verdicts") or []}
@@ -173,7 +174,8 @@ def diagnostic_scores(scores: dict) -> dict | None:
             or stale_judge_policy(scores)
             or any(result.get(key) != scores.get(key)
                    for key in (
-                       "claim_hash", "judge_policy_hash", "judge_model", "judge_harness"))))):
+                       "claim_hash", "judge_policy_hash", "judge_model", "judge_harness",
+                       "judge_endpoint"))))):
         return None
     from autofa.metrics.review_scores import apply_review_result
 

@@ -864,6 +864,7 @@ def test_passing_or_incomplete_intermediate_does_not_authorize_a_skip(rt):
 
 
 def test_pinned_policy_survives_changed_defaults_without_changing_judge(rt):
+    from autofa.harness.settings import harness_endpoint
     from autofa.llm.endpoints import endpoint_for_config
 
     original = deepcopy(rt.config)
@@ -872,7 +873,9 @@ def test_pinned_policy_survives_changed_defaults_without_changing_judge(rt):
     changed.classifier_profiles = []
     changed.feature_model = 'unapproved-new-default'
     changed.judge_model = 'unapproved-new-judge'
+    changed.feature_base_url = 'https://unapproved.example/v1'
     restored = profiles.apply_run_classifier(changed, rt.run)
+    assert harness_endpoint(restored, 'codex') == harness_endpoint(original, 'codex')
     assert restored.feature_model == original.feature_model
     assert restored.classifier_profiles == original.classifier_profiles
     assert endpoint_for_config(restored, 'judge') == endpoint_for_config(original, 'judge')

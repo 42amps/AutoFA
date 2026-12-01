@@ -452,16 +452,19 @@ def initial_request(record: dict, *, task: str, repeat: int) -> dict[str, Any]:
     # Verify explicit integer collection index; never infer from row order.
     task_index = record.get("_ng_task_index")
     index_matches = type(task_index) is int and task_index >= 0 and str(task_index) == task
+    identity = None
     # Authoritative Gym producer IDs (`_ng_task_id`, `verifier_metadata.task_id`,
     # `task_id`, `problem_id`) outrank legacy `problem_info` and ordinal `_ng_task_index`.
-    # Every top-level Gym identity present must agree with the rollout.
-    if _authoritative_gym_identities(record):
-        top_level = gym_task_identities(record, expected=task)
-        if any(value != task for value in top_level):
+    # Match EvalRDL by validating only the first available producer ID.
+    if authoritative := _authoritative_gym_identities(record):
+        canonical = authoritative[0]
+        if canonical != task:
             raise DataApiError(
                 f"Raw source task identity does not match rollout: expected {task!r}, "
-                f"got {top_level!r}"
+                f"got {canonical!r}"
             )
+        # problem_info may describe another task; keep its statement only on an exact match.
+        identity = problem.get("instance_id")
     elif (identity := problem.get("instance_id")) is not None:
         # Terminal Bench raw records namespace instance_id; the API uses task_name.
         # Accept only this known alias, with no contradictory task_name when present.
