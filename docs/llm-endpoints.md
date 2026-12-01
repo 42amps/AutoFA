@@ -7,7 +7,7 @@ Choose the role you want to configure:
 
 | Submenu | Purpose | Default |
 |---|---|---|
-| **AutoFA harness** | Runs discovery and writes detectors; choose the harness, model, and thinking settings. | Authenticated CLI: Codex · GPT-6 Astra or Claude Code · Claude Opus 5.5 |
+| **AutoFA harness** | Runs discovery and writes detectors; choose the harness, model, and thinking settings. | Endpoint-backed Codex · GPT-6 Astra |
 | **Judge endpoint** | Checks detector behavior and runs agentic taxonomy passes. Choose its harness, model, and thinking settings. | Same as AutoFA · GPT-6.1 Sol or Claude Sonnet 5.5 · Medium |
 | **Detector LLM endpoint** | Runs the LLM calls inside detectors; choose the provider, URL, model, and key variable. | NVIDIA · GPT-6 Luna |
 
@@ -28,9 +28,9 @@ all behavior-judge stages, including claim compilation and confirmation.
 The judge's **Harness** defaults to **Same as AutoFA**, with a separate model and
 effort selection. Choosing Codex for discovery also switches an automatic judge
 to a Codex model. You can explicitly select Claude Code or Codex in **Judge endpoint**
-to use a different judge. Each uses its CLI's authentication and model catalog;
-there is no separate HTTP URL for harness calls. Model access depends on your
-account and harness / gateway configuration.
+to use a different judge. Codex uses the configured detector endpoint by default,
+while Claude Code uses its own authentication. Model access depends on the selected
+endpoint or account.
 
 Taxonomy classification has two judges. Passes set to `llm` use the HTTP
 taxonomy judge model configured by `judge_model`. Passes set to `agentic`, whether
@@ -77,12 +77,22 @@ To select Codex directly in TOML:
 
 ```toml
 harness = "codex"
+codex_auth = "endpoint"  # Default: no `codex login` required.
 model = "gpt-6-astra"
 effort = "medium"  # Or a level advertised by this model; default delegates to Codex.
 behavior_judge_harness = "auto"
 behavior_judge_model = "gpt-6.1-sol"
 behavior_judge_effort = "medium"
 ```
+
+Endpoint mode reuses `feature_base_url` and `feature_api_key_env`, including their
+fallback to `hub_base_url` and `hub_api_key_env` (and `INFERENCE_API_KEY` when
+`INFERENCE_HUB_API_KEY` is unset). The key setting names an environment variable;
+AutoFA creates a private Codex home containing only the provider configuration,
+never the secret. Discovery keeps that state per run under
+`$AUTOFA_HOME/cache/codex-homes/` (outside the agent workspace) so Resume works.
+Concurrent judges use isolated temporary state. For an existing Codex account
+login instead, set `codex_auth = "login"` and run `codex login`.
 
 The model menu stays current with the installed harness; these IDs are configuration
 examples. When switching harnesses in TOML, untouched shipped defaults resolve to
@@ -203,9 +213,11 @@ feature_model = "your-provider/model-id"
 judge_model = "your-provider/classifier-model-id"
 ```
 
-`feature_*` configures LLM detectors and `llm_classify`. `judge_*` configures the
-**improvement classifier**. Discovery and the behavior judge use their
-selected Claude Code or Codex harness and its authentication.
+`feature_*` configures LLM detectors and `llm_classify`. In the default
+`codex_auth = "endpoint"` mode, the same resolved endpoint and key reference also
+run Codex discovery, compaction, behavior judging, and agentic taxonomy review.
+`judge_*` configures the **improvement classifier**. Claude Code and explicit
+`codex_auth = "login"` use their own harness authentication.
 
 The improvement classifier inherits the detector endpoint and key unless you set
 `judge_base_url` and `judge_api_key_env`; its `judge_model` is always independent.

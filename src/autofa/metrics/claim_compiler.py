@@ -21,6 +21,7 @@ from autofa.behavior_policy import validate_behavior_strictness
 from autofa.defaults import default_value
 from autofa.harness.claude_transport import CLAUDE_MAX_BUFFER_SIZE
 from autofa.harness.thinking import reasoning_options
+from autofa.llm.endpoints import LLMEndpoint
 from autofa.metrics.claim_contract import build_claim_contract, validate_coverage_review
 from autofa.metrics.judge_backend import (
     backend_arguments,
@@ -418,6 +419,7 @@ async def _compiler_session(
     thinking: str | None = None,
     thinking_budget_tokens: int | None = None,
     harness: str = "claude",
+    endpoint: LLMEndpoint | None = None,
 ) -> str:
     if thinking_budget_tokens is None:
         thinking_budget_tokens = default_value("behavior_judge_thinking_budget_tokens")
@@ -429,6 +431,7 @@ async def _compiler_session(
             attempt=attempt,
             system_prompt=COMPILER_SYSTEM if system_prompt is None else system_prompt,
             effort=effort,
+            endpoint=endpoint,
         )
     backend_arguments(harness)
     from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
@@ -509,6 +512,7 @@ def audit_claim_compilation(
     thinking: str | None = None,
     thinking_budget_tokens: int | None = None,
     harness: str = "claude",
+    endpoint: LLMEndpoint | None = None,
     behavior_strictness: str = "causal",
     _resume: bool = False,
 ) -> dict[str, Any]:
@@ -550,6 +554,7 @@ def audit_claim_compilation(
             _run_compiler(
                 prompt=prompt, model=model, cli_path=cli_path, directory=directory,
                 attempt=0, system_prompt=components["coverage_system"],
+                endpoint=endpoint,
                 **backend_arguments(harness),
                 **judge_reasoning_arguments(harness=harness, thinking=thinking, effort=effort,
                                             thinking_budget_tokens=thinking_budget_tokens),
@@ -575,6 +580,7 @@ def _compile_claim_contract(
     thinking: str | None = None,
     thinking_budget_tokens: int | None = None,
     harness: str = "claude",
+    endpoint: LLMEndpoint | None = None,
     behavior_strictness: str = "causal",
     _resume: bool = False,
 ) -> dict[str, Any]:
@@ -604,6 +610,7 @@ def _compile_claim_contract(
             _run_compiler(prompt=prompt, model=model, cli_path=cli_path,
                             directory=directory, attempt=attempt,
                             system_prompt=compiler_prompt,
+                            endpoint=endpoint,
                             **backend_arguments(harness), **judge_reasoning_arguments(
                                 harness=harness, thinking=thinking, effort=effort,
                                 thinking_budget_tokens=thinking_budget_tokens,
@@ -619,6 +626,7 @@ def _compile_claim_contract(
                 behavior_strictness=behavior_strictness,
                 **({"_resume": True} if _resume else {}),
                 directory=directory / f"coverage-{attempt}", cli_path=cli_path,
+                endpoint=endpoint,
                 **backend_arguments(harness),
                 **judge_reasoning_arguments(harness=harness, thinking=thinking, effort=effort,
                                             thinking_budget_tokens=thinking_budget_tokens),
@@ -658,6 +666,7 @@ def compile_claim_contract(
     directory: Path, cli_path: str | None = None,
     effort: str | None = None, thinking: str | None = None,
     thinking_budget_tokens: int | None = None, harness: str = "claude",
+    endpoint: LLMEndpoint | None = None,
     behavior_strictness: str = "causal",
     cache_dir: Path | None = None, retry_failed: bool = False,
 ) -> dict[str, Any]:
@@ -673,6 +682,7 @@ def compile_claim_contract(
     kwargs = dict(description=description, mechanism=mechanism, source=source, model=model,
                   cli_path=cli_path, effort=effort, thinking=thinking,
                   thinking_budget_tokens=thinking_budget_tokens, harness=harness,
+                  endpoint=endpoint,
                   behavior_strictness=behavior_strictness)
     if cache_dir is None:
         return _compile_claim_contract(directory=directory, **kwargs)
@@ -683,6 +693,8 @@ def compile_claim_contract(
         **judge_reasoning_metadata(harness=harness, thinking=thinking, effort=effort,
                                    thinking_budget_tokens=thinking_budget_tokens),
     }
+    if endpoint is not None:
+        identity["endpoint"] = endpoint.base_url
     cache_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     root = Path(cache_dir) / cache_key
     root.mkdir(parents=True, exist_ok=True)

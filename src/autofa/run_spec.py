@@ -12,6 +12,7 @@ import yaml
 from autofa.config import Config, validate_min_failure_modes
 from autofa.data.preparation import PreparedData
 from autofa.data.reference_data import parse_evalrdl_run_url
+from autofa.llm.endpoints import LLMEndpoint
 from autofa.objectives import PRESETS, apply_preset
 from autofa.run_config import (
     AutoFAConfig,
@@ -38,6 +39,7 @@ class ConfigSpec:
     harness: str | None = None
     model: str | None = None
     effort: str | None = None
+    codex_auth: str | None = None
     analysis_focus: str | None = None
     min_failure_modes: int | None = None
     max_rounds: int | None = None
@@ -116,6 +118,7 @@ def load_run_spec(path: str | Path) -> RunSpec | TaxonomyWorkflowSpec:
             "harness",
             "model",
             "effort",
+            "codex_auth",
             "analysis_focus",
             "min_failure_modes",
             "max_rounds",
@@ -134,6 +137,11 @@ def load_run_spec(path: str | Path) -> RunSpec | TaxonomyWorkflowSpec:
     )
     model = _optional_text(config_raw.get("model"), "config.model")
     effort = _optional_text(config_raw.get("effort"), "config.effort")
+    codex_auth = _optional_choice(
+        config_raw.get("codex_auth"),
+        {"login", "endpoint"},
+        "config.codex_auth",
+    )
     analysis_focus = _optional_choice(
         config_raw.get("analysis_focus"),
         {"model", "harness", "both"},
@@ -186,6 +194,7 @@ def load_run_spec(path: str | Path) -> RunSpec | TaxonomyWorkflowSpec:
             harness=harness,
             model=model,
             effort=effort,
+            codex_auth=codex_auth,
             analysis_focus=analysis_focus,
             min_failure_modes=min_failure_modes,
             max_rounds=max_rounds,
@@ -238,6 +247,8 @@ def apply_run_spec(config: Config, spec: RunSpec) -> Config:
         config.model = spec.config.model
     if spec.config.effort:
         config.effort = spec.config.effort
+    if spec.config.codex_auth is not None:
+        config.codex_auth = spec.config.codex_auth
     if spec.config.analysis_focus:
         config.analysis_focus = spec.config.analysis_focus
     if spec.config.min_failure_modes is not None:
@@ -260,6 +271,7 @@ def preflight_autofa_config(config: AutoFAConfig) -> None:
     from autofa.harness.settings import (
         behavior_judge_settings,
         harness_cli,
+        harness_endpoint,
         harness_model,
     )
 
@@ -272,6 +284,7 @@ def preflight_autofa_config(config: AutoFAConfig) -> None:
                 harness_model(settings.harness, settings.model, cfg=settings),
                 settings.effort,
                 harness_cli(settings, settings.harness),
+                harness_endpoint(settings, settings.harness),
                 "discovery",
             )
         )
@@ -282,14 +295,24 @@ def preflight_autofa_config(config: AutoFAConfig) -> None:
                 judge["model"],
                 judge["effort"],
                 judge["cli_path"],
+                judge["endpoint"],
                 "behavior judge",
             )
         )
     catalogs = {}
-    for harness, model, effort, cli_path, role in selected:
-        key = (harness, cli_path)
+    for harness, model, effort, cli_path, endpoint, role in selected:
+        endpoint_key = (
+            (endpoint.base_url, endpoint.api_key_env)
+            if endpoint is not None
+            else None
+        )
+        key = (harness, cli_path, endpoint_key)
         if key not in catalogs:
-            catalogs[key] = _harness_catalog(harness, cli_path)
+            catalogs[key] = _harness_catalog(
+                harness,
+                cli_path,
+                endpoint=endpoint,
+            )
         _require_model(catalogs[key], harness, model, effort, role)
     if config.execution.require_llm_detectors:
         # Validate credentials here without inference. Paid readiness belongs to
@@ -326,12 +349,20 @@ def preflight_autofa_config(config: AutoFAConfig) -> None:
         _require_publication(settings)
 
 
-def _harness_catalog(harness: str, cli_path: str | None):
+def _harness_catalog(
+    harness: str,
+    cli_path: str | None,
+    *,
+    endpoint: LLMEndpoint | None = None,
+):
     from autofa.harness.model_catalog import (
         _find_codex_cli,
         load_model_catalog,
     )
-    from autofa.harness.settings import HARNESS_NAMES, _authentication_status
+    from autofa.harness.settings import (
+        HARNESS_NAMES,
+        harness_auth_status,
+    )
 
     if harness not in HARNESS_NAMES:
         raise RuntimeError(f"Batch readiness checks do not support harness: {harness}")
@@ -341,7 +372,7 @@ def _harness_catalog(harness: str, cli_path: str | None):
         except FileNotFoundError as exc:
             raise RuntimeError(
                 "Codex readiness check failed: CLI executable not found. Install Codex or set "
-                "AUTOFA_CODEX_CLI, then run `codex login`."
+                "AUTOFA_CODEX_CLI."
             ) from exc
     else:
         from autofa.harness.claude_cli import ensure_claude_auth
@@ -351,14 +382,21 @@ def _harness_catalog(harness: str, cli_path: str | None):
         except FileNotFoundError as exc:
             raise RuntimeError(f"Claude Code readiness check failed: {exc}") from exc
     if binary:
-        problem = _authentication_status(binary, harness)
-        if problem:
-            command = "codex login" if harness == "codex" else "claude auth login"
+        if problem := harness_auth_status(binary, harness, endpoint=endpoint):
+            if endpoint is not None:
+                action = "Configure the Detector LLM endpoint and retry."
+            else:
+                login = "codex login" if harness == "codex" else "claude auth login"
+                action = f"Run `{login}` and retry."
             raise RuntimeError(
                 f"{HARNESS_NAMES[harness]} readiness check failed: {problem}. "
-                f"Run `{command}` and retry."
+                f"{action}"
             )
-    catalog = load_model_catalog(cli_path=binary, harness=harness)
+    catalog = load_model_catalog(
+        cli_path=binary,
+        harness=harness,
+        endpoint=endpoint,
+    )
     return catalog
 
 

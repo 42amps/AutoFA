@@ -1923,6 +1923,7 @@ def _evaluate_streaming(  # noqa: C901
             "judge_effort",
             "judge_thinking",
             "judge_thinking_budget_tokens",
+            "judge_endpoint",
             "judge_rubric_hash",
             "judge_policy_hash",
             "judge_objective_strategy",
@@ -2399,6 +2400,8 @@ def _review_settings(config) -> tuple[dict, dict, dict]:
                 "judge_objective_strategy": discovery_strategy(config),
                 "judge_behavior_strictness": strictness_for_config(config),
                 **judge_reasoning_metadata(harness=judge_config["harness"], **reasoning)}
+    if judge_config["endpoint"] is not None:
+        settings["judge_endpoint"] = judge_config["endpoint"].base_url
     return judge_config, reasoning, settings
 
 
@@ -2425,8 +2428,9 @@ def _review_key(function: dict, settings: dict, evidence_n: int | None, plan_id=
 
 def _review_settings_match(scores: dict, settings: dict) -> bool:
     """Search preferences are metadata, not a review setting or recovery gate."""
-    return all(scores.get(key) == value
-               for key, value in settings.items() if key != "judge_objective_strategy")
+    return scores.get("judge_endpoint") == settings.get("judge_endpoint") and all(
+        scores.get(key) == value
+        for key, value in settings.items() if key != "judge_objective_strategy")
 
 
 def _find_compatible_allocation(rt, function, settings, evidence_n, plan_id, phase,
@@ -2951,7 +2955,7 @@ def _judge_function(  # noqa: C901
                        "this plan and request a fresh validation.")
         for key in ("judge_model", "judge_effort", "judge_thinking",
                     "judge_thinking_budget_tokens",
-                    "judge_behavior_strictness"):
+                    "judge_behavior_strictness", "judge_endpoint"):
             if scores.get(key) != judge_settings.get(key):
                 return err(f"Processing retry requires the original {key}. Restore it or defer "
                            "this plan and request a fresh validation.")
@@ -3425,6 +3429,7 @@ def _judge_function(  # noqa: C901
             **judge_reasoning,
             workers=setting_value(rt.config, "judge_workers"),
             cli_path=judge_config["cli_path"],
+            endpoint=judge_config["endpoint"],
             max_chars=min(5000, rt.config.text_truncate_chars * 2),
             analysis_guidance=guidance_prompt(rt.run),
             review_batch_context={
