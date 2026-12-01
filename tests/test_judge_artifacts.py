@@ -188,6 +188,19 @@ def test_text_inspection_is_not_read_and_citations_bind_exact_segment(files):
     )
 
 
+def test_artifact_source_link_double_encodes_slashes_in_task_id():
+    link = EvidenceReview._artifact_source_link({
+        "source_identity": {
+            "api_base_url": "https://trace.example",
+            "run_id": "run",
+            "task_id": "suite/task-one",
+            "repeat": 0,
+            "artifact_idx": 2,
+        }
+    })
+    assert link == "https://trace.example/v1/rollouts/run/suite%252Ftask-one/0/artifacts/2/download"
+
+
 def test_unread_artifacts_cannot_support_whole_trace_absence(files):
     review = files.review
     for field in review.fields:

@@ -57,6 +57,31 @@ def test_identity_field_does_not_route_raw_record_to_parsed_adapter():
     assert row["is_correct"] is True and row["reward"] == 1.0
 
 
+@pytest.mark.parametrize("identity,expected", [
+    ({"_ng_task_id": {"task_id": "suite/task-one"}, "task_name": "bench/suite/task-one"},
+     "suite/task-one"),
+    ({"_ng_task_id": {"task_id": "suite/task-one"},
+      "instance_config": {"problem_info": {"instance_id": "legacy"}}}, "suite/task-one"),
+    ({"verifier_metadata": {"task_id": "suite/task-two"}}, "suite/task-two"),
+    ({"problem_id": "suite/task-three"}, "suite/task-three"),
+    ({"instance_config": {"problem_info": {"instance_id": "legacy"}}, "task_name": "bench/other"},
+     "0"),
+])
+def test_ng_trajectory_row_resolves_gym_native_and_legacy_identities(identity, expected):
+    record = {
+        "_ng_task_index": 0,
+        "_ng_rollout_index": 0,
+        "ng_trajectory": {"model_calls": [{
+            "request": {"messages": [{"role": "user", "content": "Inspect the task"}]},
+            "response": {"choices": [{"message": {"role": "assistant", "content": "Done"}}]},
+        }]},
+        **identity,
+    }
+    row = _row(record)
+    assert row is not None
+    assert row["problem_id"] == expected
+
+
 def test_missing_outcome_remains_unknown():
     row = _row({"response": "answer"})
     assert row["is_correct"] is None and row["reward"] is None
