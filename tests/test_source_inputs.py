@@ -260,13 +260,26 @@ def test_gym_native_preserves_slash_containing_task_ids():
 
 @pytest.mark.parametrize("identity", [
     {"task_id": "other"},
-    {"task_id": "task", "task_name": "benchmark/other"},
     {"instance_id": "other", "_ng_task_index": 603},
     {"instance_id": "task", "task_id": "other"},
 ])
-def test_gym_native_top_level_identity_must_all_match(identity):
+def test_gym_native_canonical_identity_must_match(identity):
     with pytest.raises(DataApiError, match="identity does not match rollout"):
         initial_request(gym_native_record(**identity), task="task", repeat=0)
+
+
+@pytest.mark.parametrize("identity", [
+    {
+        "_ng_task_id": {"task_id": "task"},
+        "verifier_metadata": {"task_id": "other"},
+        "task_id": "other",
+    },
+    {"verifier_metadata": {"task_id": "task"}, "task_id": "other"},
+    {"task_id": "task", "problem_id": "other", "task_name": "benchmark/other"},
+])
+def test_gym_native_uses_first_producer_identity(identity):
+    request = initial_request(gym_native_record(**identity), task="task", repeat=0)
+    assert request == initial_request(raw_record(), task="task", repeat=0)
 
 
 def test_gym_native_explicit_task_index_wins_over_instance_id():
@@ -281,7 +294,6 @@ def test_gym_native_explicit_task_index_wins_over_instance_id():
     {"task_id": "suite/task-one", "_ng_task_index": 59},
     {"problem_id": "suite/task-one", "_ng_task_index": 59},
     {"task_name": "suite/task-one", "_ng_task_index": 59},
-    {"task_id": "59", "instance_id": "other", "_ng_task_index": 59},
 ])
 def test_gym_numeric_index_does_not_override_authoritative_producer_ids(identity):
     with pytest.raises(DataApiError, match="identity does not match rollout"):
@@ -313,6 +325,15 @@ def test_uncaptured_request_retains_only_explicit_benchmark_task():
     assert "SECRET" not in json.dumps(result)
     del raw["instance_config"]["problem_info"]["instance_id"]
     assert initial_request(raw, task="task", repeat=0)["task_statement"] == ""
+
+
+def test_uncaptured_gym_request_without_legacy_identity_does_not_crash():
+    raw = gym_native_record(task_id="task")
+    del raw["ng_trajectory"]
+    result = initial_request(raw, task="task", repeat=0)
+    assert result["prompt"] == ""
+    assert result["task_statement"] == ""
+    assert result["limitations"] == ["initial model request not recorded"]
 
 
 def test_missing_request_and_nontext_are_explicit():

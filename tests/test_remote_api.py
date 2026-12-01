@@ -155,6 +155,25 @@ def test_artifact_text_hydration_is_bound_to_rollout_identity_and_bytes(monkeypa
         assert "text" not in rejected and "text_error" in rejected
 
 
+@pytest.mark.parametrize("text_url", [[], {}, None, 7])
+def test_malformed_artifact_text_url_does_not_stop_hydration(monkeypatch, text_url):
+    text = "verified failure"
+    valid = {
+        "artifact_idx": 2,
+        "text_url": "/v1/rollouts/run/task/0/artifacts/2/text",
+        "sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "size_bytes": len(text),
+    }
+    client = DataApiClient(API)
+    monkeypatch.setattr(client, "_get_json", lambda path: {"text": text})
+
+    malformed, hydrated = client.get_rollout_artifact_texts(
+        [{**valid, "text_url": text_url}, valid], run_id="run", task_id="task", repeat=0,
+    )
+    assert "text" not in malformed and "text_url" in malformed["text_error"]
+    assert hydrated["text"] == text
+
+
 def test_rollout_paths_double_encode_slashes_in_task_ids(monkeypatch):
     client = DataApiClient(API)
     paths = []
