@@ -33,7 +33,8 @@ from autofa.session.recovery import atomic_write_json
 
 _FIELDS = (
     "analysis_outputs", "analysis_focus", "harness", "model", "effort", "thinking",
-    "thinking_budget_tokens", "codex_cli", "claude_cli", "behavior_judge_harness",
+    "thinking_budget_tokens", "codex_cli", "claude_cli", "codex_auth",
+    "behavior_judge_harness",
     "behavior_judge_model", "behavior_judge_effort", "behavior_judge_thinking",
     "behavior_judge_thinking_budget_tokens", "behavior_strictness", "max_rounds",
     "min_failure_modes", "top_x", "campaign_policy", "usage_pricing",
@@ -200,13 +201,24 @@ def inspect_config(run_config: str | Path | None = None, *,
                              source=_source(config), capabilities=capabilities)
 
 
-def _read_contract(path: Path) -> dict:
+_LEGACY_DEFAULTS = {"codex_auth": "login"}
+
+
+def _read_contract(path: Path, *, strict: bool = False) -> dict:
     if path.stat().st_size > 2 * 1024 * 1024:
         raise ValueError("Setup contract exceeds 2 MiB")
     value = json.loads(path.read_text(encoding="utf-8"))
+    settings = value.get("settings") if isinstance(value, dict) else None
+    keys = set(settings) if isinstance(settings, dict) else set()
+    expected_keys = set(_FIELDS)
+    valid_keys = (
+        keys == expected_keys
+        if strict
+        else (keys <= expected_keys and expected_keys - keys <= set(_LEGACY_DEFAULTS))
+    )
     if (not isinstance(value, dict) or value.get("schema_version") != 1
-            or not isinstance(value.get("settings"), dict)
-            or set(value["settings"]) != set(_FIELDS)
+            or not isinstance(settings, dict)
+            or not valid_keys
             or not isinstance(value.get("execution"), dict)
             or not isinstance(value.get("source"), dict)
             or not isinstance(value.get("runtime"), dict)):
@@ -219,6 +231,8 @@ def _read_contract(path: Path) -> dict:
             ("settings", "execution", "source", "required_capabilities", "runtime")}
     if value.get("fingerprint") != digest(core):
         raise ValueError("Setup contract fingerprint changed; inspect the agreed config again")
+    for key, default in _LEGACY_DEFAULTS.items():
+        settings.setdefault(key, default)
     return value
 
 
@@ -240,7 +254,7 @@ def validate_launch_contract(config: AutoFAConfig, *, run: RunConfig | None = No
     supplied = os.environ.get("AUTOFA_SETUP_CONTRACT")
     if not supplied:
         return
-    expected = _read_contract(Path(supplied))
+    expected = _read_contract(Path(supplied), strict=True)
     cfg = deepcopy(config.settings)
     if config.execution.require_llm_detectors:
         cfg.require_llm_detectors = True
@@ -272,7 +286,7 @@ def prepare_config(run_config: Path, expected_path: Path, output: Path) -> dict:
     import yaml
 
     from autofa.config import _toml_value
-    expected = _read_contract(expected_path)
+    expected = _read_contract(expected_path, strict=True)
     config = _load_discovery_config(run_config, load_config(read_only=True))
     if config.execution.require_llm_detectors:
         config.settings.require_llm_detectors = True

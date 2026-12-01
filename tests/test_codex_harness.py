@@ -253,7 +253,8 @@ def test_context_limit_compacts_and_retries_same_thread_without_reset(
     ))
     assert result.error is None and result.session_id == "retained"
     assert compactions == [{"thread_id": "retained", "cwd": str(tmp_path),
-                            "cli_path": harness.cli_path}]
+                            "cli_path": harness.cli_path,
+                            "endpoint": harness.endpoint}]
     assert len(calls) == 2
     assert not (tmp_path / "context_recovery").exists()
     assert json.loads((tmp_path / "turn.json").read_text())["prompt"] == (
@@ -344,7 +345,12 @@ def test_explicit_compact_preserves_interrupted_turn_and_uses_native_api(
     ))
     assert result.error is None and result.session_id == "retained"
     assert turn.read_text() == original
-    assert calls == [{"thread_id": "retained", "cwd": str(tmp_path), "cli_path": harness.cli_path}]
+    assert calls == [{
+        "thread_id": "retained",
+        "cwd": str(tmp_path),
+        "cli_path": harness.cli_path,
+        "endpoint": harness.endpoint,
+    }]
 
 
 @pytest.mark.parametrize("resume,command", [(None, "/compact"), ("retained", "/compact focus")])
@@ -798,7 +804,10 @@ def test_capacity_retries_once_then_switches_preserving_thread_and_saved_work(
     assert (saved["active_model"], saved["active_effort"]) == ("gpt-6.1-sol", expected_effort)
     assert saved["session_id"] == "retained-thread"
     # The first overload is an ordinary retry; only the second one consults the catalog.
-    assert scenario.catalog_calls == [("/fixture/codex", {"harness": "codex"})]
+    assert scenario.catalog_calls == [(
+        "/fixture/codex",
+        {"harness": "codex", "endpoint": scenario.harness.endpoint},
+    )]
     assert latest_turn_status(scenario.directory)["status"] == "finished"
 
 

@@ -96,7 +96,8 @@ def merge_processing_retry(  # noqa: C901
         raise ValueError("Processing retry changed judge_harness; a fresh validation is required")
     if previous.get("judge_backend") != fresh.get("backend"):
         raise ValueError("Processing retry changed judge backend; a fresh validation is required")
-    for key in ("judge_model", "judge_effort", "judge_thinking", "judge_thinking_budget_tokens"):
+    for key in ("judge_model", "judge_effort", "judge_thinking", "judge_thinking_budget_tokens",
+                "judge_endpoint"):
         if previous.get(key) != fresh.get(key):
             raise ValueError(f"Processing retry changed {key}; a fresh validation is required")
     if previous.get("judge_behavior_strictness") != fresh.get("judge_behavior_strictness"):

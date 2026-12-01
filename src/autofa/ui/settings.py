@@ -227,10 +227,11 @@ def configure_endpoints(cfg: Config) -> Config:
         else:
             judge = selected.value == "judge"
             fields = (("behavior_judge_harness", "behavior_judge_model", "behavior_judge_effort",
-                       "behavior_judge_thinking", "behavior_judge_thinking_budget_tokens") if judge
+                       "behavior_judge_thinking", "behavior_judge_thinking_budget_tokens",
+                       "codex_auth") if judge
                       else ("harness", "model", "thinking", "effort", "thinking_budget_tokens",
                             "behavior_judge_model", "behavior_judge_thinking",
-                            "behavior_judge_effort"))
+                            "behavior_judge_effort", "codex_auth"))
             cfg = edit_agent(cfg, judge=judge,
                              save=lambda candidate, fields=fields: _save_fields(candidate, fields))
 

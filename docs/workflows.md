@@ -14,7 +14,8 @@ Follow the [quick start](../README.md#quick-start) to get the code and set your 
 key. Use the batch command below in place of the interactive launch.
 
 Requirements: [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and
-Codex CLI installed and signed in. `uv run` installs Python 3.12 if needed and
+Codex CLI installed. The default endpoint mode reuses the configured detector endpoint
+and does not require a Codex account login. `uv run` installs Python 3.12 if needed and
 sets up AutoFA's environment and dependencies automatically.
 
 ```bash
@@ -22,7 +23,8 @@ cd AutoFA
 uv run --python 3.12 autofa run --config examples/run-configs/frontier-23859c40d27a4c84.yaml
 ```
 
-Run `codex login` if needed. Before launching, replace the example's placeholder
+Set `config.codex_auth: login` and run `codex login` only to use account-backed
+Codex. Before launching, replace the example's placeholder
 `source.evalrdl_url` with your server/run URL, or use `source.local_folder` as below.
 
 For Claude Code, sign in with `claude auth login` and set `config.harness` in
@@ -36,7 +38,7 @@ config:
 This uses the configured Claude profile's model and reasoning defaults. Optional
 `model` and `effort` fields can select other values supported by your CLI.
 
-Readiness checks validate the harness login, advertised model capabilities, and requested
+Readiness checks validate harness authentication, advertised model capabilities, and requested
 services before retrieving data. Custom deployment IDs remain allowed. Results are
 saved under:
 
@@ -61,7 +63,7 @@ Choose exactly one source:
 
 ```yaml
 source:
-  evalrdl_url: https://eval.example.org/#/run/<run-id>
+  evalrdl_url: https://eval.example.org/#/run/<run-uuid>
 ```
 
 or a local NeMo Gym/Harbor run:
@@ -73,7 +75,7 @@ source:
 
 Relative local paths resolve beside the YAML and must contain exactly one recognized
 run. Classification workflows may instead use `source.api_runs` with one or
-more remote run IDs. Their complete schema is in
+more EvalRDL run uuids (or 16-hex run_ids). Their complete schema is in
 [Taxonomy classification](taxonomy-classification.md#run-the-complete-workflow-from-one-config).
 See [`src/autofa/run_spec.py`](../src/autofa/run_spec.py) for the authoritative
 field validation and source behavior.
@@ -266,11 +268,11 @@ reusable; an interrupted individual download may restart. An interrupted model r
 without a completed checkpoint may also need repeating. Resume reconstructs evaluation
 aggregates from saved successful items rather than publishing a partial evaluation.
 
-To debug a specific EvalRDL run ID without returning to the home menu:
+To debug a specific EvalRDL run without returning to the home menu:
 
 ```bash
 set -o pipefail
-autofa new --api-run <remote-run-id> --analysis-focus both --once \
+autofa new --api-run <run-uuid> --analysis-focus both --once \
   2>&1 | tee /tmp/autofa-debug.log
 ```
 
@@ -432,7 +434,7 @@ taxonomy profiles use separate `--output` files. Sharded runs require a
 shard-specific `--output`.
 
 ```bash
-autofa classify --api-run RUN_ID
+autofa classify --api-run RUN_UUID
 autofa classify report taxonomy_classifications.jsonl
 autofa run --config taxonomy-classification.yaml
 
@@ -461,7 +463,7 @@ the fix, edited the tests, ...). Patterns screen every rollout, an LLM judge
 reviews the flagged ones, and an HTML report lists the cheated rollouts.
 
 ```bash
-autofa preflight cheating --api-run RUN_ID
+autofa preflight cheating --api-run RUN_UUID
 autofa preflight cheating --input ./eval-results --max-reviews 50
 ```
 
@@ -479,7 +481,7 @@ See [docs/cheating-check.md](cheating-check.md).
 ## Tips
 
 - Start with **New analysis** → **Local eval logs (NeMo Gym / Harbor)** or **EvalRDL remote server** → select runs → `/discover`
-- For SWE: type `benchmark:swebench-verified` in the remote picker, or `autofa new --api-run RUN_ID`
+- For SWE: type `benchmark:swebench-verified` in the remote picker, or `autofa new --api-run RUN_UUID`
 - Read submit feedback (`verdict` + metrics + novelty warnings); drop **EMPTY / WEAK** detectors
 - Open `/dashboard` to read **Mechanism**, **How the detector works**, bucket precision, and source
 - Use `/goal` when iterating rounds; stop when the frontier stops improving

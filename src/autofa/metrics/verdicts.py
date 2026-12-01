@@ -349,6 +349,7 @@ def behavior_validation(
         "judge_effort": s.get("judge_effort"),
         "judge_thinking": s.get("judge_thinking"),
         "judge_thinking_budget_tokens": s.get("judge_thinking_budget_tokens"),
+        "judge_endpoint": s.get("judge_endpoint"),
         "judge_rubric_hash": s.get("judge_rubric_hash"),
         "judge_policy_hash": s.get("judge_policy_hash"),
         "judge_objective_strategy": s.get("judge_objective_strategy", "balanced"),
