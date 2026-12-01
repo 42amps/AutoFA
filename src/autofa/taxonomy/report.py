@@ -686,12 +686,15 @@ def _judge_names(judgments: list[dict[str, Any]]) -> dict[str, str]:
             if details:
                 names[config] = f"{name} ({', '.join(details)})"
     counts = Counter(names.values())
-    seen: Counter[str] = Counter()
+    used = {name for name, count in counts.items() if count == 1}
     for config in sorted(names):
         name = names[config]
         if counts[name] > 1:
-            seen[name] += 1
-            names[config] = f"{name} #{seen[name]}"
+            suffix = 1
+            while f"{name} #{suffix}" in used:
+                suffix += 1
+            names[config] = f"{name} #{suffix}"
+            used.add(names[config])
     return names
 
 
@@ -929,7 +932,9 @@ def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
             or first_pass.get("model")
             or first_pass_receipts.get("model")
         ),
-        "first_pass_budget_semantics": first_pass_receipts.get("tool_budget_semantics"),
+        "first_pass_budget_semantics": first_pass_receipts.get("tool_budget_semantics") or (
+            judge.get("tool_budget_semantics") if _first_pass_method(row) == "agentic" else None
+        ),
         "second_pass_method": second_pass_method,
         "second_pass_harness": second_pass_receipts.get("harness"),
         "second_pass_model": (
@@ -941,7 +946,9 @@ def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
                 else None
             )
         ),
-        "second_pass_budget_semantics": second_pass_receipts.get("tool_budget_semantics"),
+        "second_pass_budget_semantics": second_pass_receipts.get("tool_budget_semantics") or (
+            judge.get("tool_budget_semantics") if second_pass_method == "agentic" else None
+        ),
         "second_pass_max_turns": _agentic_review_limit(second_pass_receipts),
         "judge_configuration": _judge_configuration(row),
         "judge_rationale": judge_trace.get("rationale"),

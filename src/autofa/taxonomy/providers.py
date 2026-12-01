@@ -136,7 +136,7 @@ def normalize_choice_response(
 
 def _normalize_choice(question_id: str, answer: dict[str, Any], criteria: Any) -> dict[str, Any]:
     choice = answer.get("choice")
-    if not isinstance(criteria, dict) or choice not in criteria:
+    if not isinstance(criteria, dict) or not isinstance(choice, str) or choice not in criteria:
         raise ProviderAnswerError(f"invalid Choice answer for {question_id!r}")
     rationale = answer.get("rationale")
     if not isinstance(rationale, str) or not rationale.strip():

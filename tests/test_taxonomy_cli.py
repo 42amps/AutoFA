@@ -1220,12 +1220,15 @@ def test_judge_preflight_retries_malformed_probe_answers(monkeypatch) -> None:
     assert provider.supports_images is True
 
 
-def test_judge_preflight_retries_contract_invalid_http_answers(monkeypatch) -> None:
+@pytest.mark.parametrize("invalid_choice", ["INVALID", [], {}])
+def test_judge_preflight_retries_contract_invalid_http_answers(
+    monkeypatch, invalid_choice,
+) -> None:
     calls = []
 
     def create(**kwargs):
         calls.append(kwargs)
-        choice = "INVALID" if len(calls) < 3 else "OK"
+        choice = invalid_choice if len(calls) < 3 else "OK"
         return SimpleNamespace(
             error=None,
             status="completed",

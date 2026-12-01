@@ -431,6 +431,43 @@ def test_same_model_judges_differing_only_by_hash_are_numbered() -> None:
     assert names == {first: "GPT-6.1 Sol #1", second: "GPT-6.1 Sol #2"}
 
 
+def test_numbered_judge_names_skip_names_already_in_use() -> None:
+    first = "agentic/judge-a;first_pass_configuration=aaa"
+    second = "agentic/judge-a;first_pass_configuration=bbb"
+    lookalike = "agentic/judge-a-#1"
+
+    names = report._judge_names([
+        {"judge_configuration": first, "judge_model": "judge-a"},
+        {"judge_configuration": second, "judge_model": "judge-a"},
+        {"judge_configuration": lookalike, "judge_model": "judge-a-#1"},
+    ])
+
+    assert names[lookalike] == "Judge A #1"
+    assert {names[first], names[second]} == {"Judge A #2", "Judge A #3"}
+
+
+def test_failed_reviews_without_receipts_label_call_limits() -> None:
+    rows = []
+    for rollout, limit in (("first", 32), ("second", 64)):
+        rows.append({
+            "rollout_id": rollout, "status": "review_failed", "selected_code": "OWN-IF",
+            "first_pass": {"method": "llm", "status": "completed",
+                           "requested_model": "first-model", "configuration_sha256": "a" * 64},
+            "second_pass": {"method": "agentic", "status": "failed"},
+            "judge": {
+                "provider": "chat", "model": "first-model", "requested_model": "first-model",
+                "configuration_sha256": "a" * 64, "second_pass_requested_model": "review-model",
+                "harness": "codex", "configured_max_turns": limit,
+                "tool_budget_semantics": "investigation_calls_v1",
+            },
+        })
+
+    names = report.classification_judge_views(rows, include_review_failed=True)
+
+    assert len(names) == 2
+    assert all("calls" in name and "turns" not in name for name in names)
+
+
 # --- records ---
 
 

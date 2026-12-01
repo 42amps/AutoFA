@@ -1737,6 +1737,8 @@ def _append_classification(
     classifier: TaxonomyClassifier,
 ) -> None:
     provider = classifier.provider
+    from .agentic_review import AGENTIC_TOOL_BUDGET_SEMANTICS
+
     agentic = classifier.agentic_provider
     parent_classification = dict(row.get("parent_classification") or {})
     agentic_request = (
@@ -1841,6 +1843,7 @@ def _append_classification(
                     {
                         "harness": getattr(agentic, "harness", None),
                         "configured_max_turns": getattr(agentic, "max_turns", None),
+                        "tool_budget_semantics": AGENTIC_TOOL_BUDGET_SEMANTICS,
                     }
                     if agentic is not None
                     else {}
