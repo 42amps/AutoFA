@@ -119,6 +119,9 @@ cheating_check_model = "openai/openai/gpt-6-luna"
 # claude_cli = "/home/you/.local/bin/claude"
 claude_cli = ""
 codex_cli = ""  # Empty = installed codex on PATH (or AUTOFA_CODEX_CLI).
+# endpoint creates isolated provider configuration, reuses the Detector LLM endpoint
+# below, and does not require `codex login`. Set login only for account-backed Codex.
+codex_auth = "endpoint"
 
 # Ordered named fallback profiles; empty disables autonomous model escalation.
 # Each profile uses name + feature_model, with optional feature_api/base_url/

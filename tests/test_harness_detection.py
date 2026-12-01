@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""First-launch selection requires authenticated harnesses and saves a coherent profile."""
+"""First-launch selection uses endpoint-backed Codex or authenticated Claude."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import tomlkit
 
 from autofa import cli, config, defaults
 from autofa.harness import claude_cli, settings
+from autofa.llm.endpoints import NO_AUTH
 
 from support.config import save_config
 
@@ -78,7 +79,8 @@ def test_first_launch_persists_harness_models_and_reasoning(installation, instal
 def test_neither_installed_reports_setup_without_saving_and_allows_retry(installation):
     with pytest.raises(settings.HarnessNotFoundError) as caught:
         config.ensure_default_config()
-    for instruction in ("codex login", "AUTOFA_CODEX_CLI", "AUTOFA_CLAUDE_CLI"):
+    for instruction in ("codex login", "Detector LLM endpoint", "AUTOFA_CODEX_CLI",
+                        "AUTOFA_CLAUDE_CLI"):
         assert instruction in str(caught.value)
     assert not config.config_path().exists()
     _executable(installation / "claude")
@@ -136,7 +138,7 @@ def test_explicit_api_key_keeps_bundled_sdk_setup_working(installation, monkeypa
 @pytest.mark.parametrize("codex_login,claude_login,expected", [
     (False, True, "claude"), (False, False, None),
 ])
-def test_selection_requires_login_not_just_installation(
+def test_selection_requires_login_or_endpoint_not_just_installation(
     installation, codex_login, claude_login, expected,
 ):
     _executable(installation / "codex", logged_in=codex_login)
@@ -149,6 +151,78 @@ def test_selection_requires_login_not_just_installation(
         assert not config.config_path().exists()
         _executable(installation / "claude")
         assert config.load_config().harness == "claude"
+
+
+@pytest.mark.parametrize("claude_login", [True, False])
+def test_configured_endpoint_selects_codex_without_codex_login(
+    installation, tmp_path, monkeypatch, claude_login,
+):
+    site = tmp_path / "site.toml"
+    site.write_text(tomlkit.dumps({
+        "hub_base_url": "https://gateway.example/v1",
+        "hub_api_key_env": NO_AUTH,
+    }))
+    monkeypatch.setenv("AUTOFA_SITE_CONFIG", str(site))
+    codex = installation / "codex"
+    codex.write_text("#!/bin/sh\nexit 99\n")
+    codex.chmod(0o755)
+    _executable(installation / "claude", logged_in=claude_login)
+
+    cfg = config.load_config()
+    assert cfg.harness == "codex"
+    assert cfg.codex_auth == "endpoint"
+
+
+@pytest.mark.parametrize("claude_login,expected", [(True, "claude"), (False, None)])
+def test_configured_endpoint_with_missing_credential_does_not_pick_codex(
+    installation, tmp_path, monkeypatch, claude_login, expected,
+):
+    env_var = "MISSING_CODEX_ENDPOINT_ENV"
+    monkeypatch.delenv(env_var, raising=False)
+    site = tmp_path / "site.toml"
+    site.write_text(f'hub_base_url = "https://gateway.example/v1"\nhub_api_key_env = "{env_var}"\n')
+    monkeypatch.setenv("AUTOFA_SITE_CONFIG", str(site))
+    _executable(installation / "codex", logged_in=False)
+    _executable(installation / "claude", logged_in=claude_login)
+
+    if expected:
+        assert config.load_config().harness == expected
+    else:
+        with pytest.raises(settings.HarnessNotFoundError, match=env_var):
+            config.load_config()
+        assert not config.config_path().exists()
+
+
+def test_public_first_launch_with_codex_login_saves_coherent_login_auth(installation):
+    _executable(installation / "codex", logged_in=True)
+    cfg = config.load_config()
+    saved = tomllib.loads(config.config_path().read_text())
+    assert cfg.harness == "codex"
+    assert cfg.codex_auth == saved["codex_auth"] == "login"
+
+
+@pytest.mark.parametrize("claude_login,expected", [(True, "claude"), (False, None)])
+def test_explicit_codex_login_mode_requires_login(
+    installation, claude_login, expected,
+):
+    codex = _executable(installation / "codex", logged_in=False)
+    _executable(installation / "claude", logged_in=claude_login)
+
+    def selected():
+        return settings.detect_default_harness(
+            codex_cli=str(codex),
+            cfg=config.Config(
+                codex_auth="login",
+                hub_base_url="https://gateway.example/v1",
+                hub_api_key_env=NO_AUTH,
+            ),
+        )
+
+    if expected:
+        assert selected() == expected
+    else:
+        with pytest.raises(settings.HarnessNotFoundError, match="not signed in"):
+            selected()
 
 
 @pytest.mark.parametrize("problem,reason", [
@@ -225,7 +299,7 @@ def test_cli_missing_harness_exits_cleanly_before_starting_services(
         cli.main([])
     assert caught.value.code == 1
     stderr = capsys.readouterr().err
-    assert "No authenticated harness found" in stderr
+    assert "No usable harness found" in stderr
     assert "Traceback" not in stderr
     assert not config.config_path().exists()
 

@@ -14,7 +14,8 @@ Follow the [quick start](../README.md#quick-start) to get the code and set your 
 key. Use the batch command below in place of the interactive launch.
 
 Requirements: [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and
-Codex CLI installed and signed in. `uv run` installs Python 3.12 if needed and
+Codex CLI installed. The default endpoint mode reuses the configured detector endpoint
+and does not require a Codex account login. `uv run` installs Python 3.12 if needed and
 sets up AutoFA's environment and dependencies automatically.
 
 ```bash
@@ -22,7 +23,8 @@ cd AutoFA
 uv run --python 3.12 autofa run --config examples/run-configs/frontier-23859c40d27a4c84.yaml
 ```
 
-Run `codex login` if needed. Before launching, replace the example's placeholder
+Set `config.codex_auth: login` and run `codex login` only to use account-backed
+Codex. Before launching, replace the example's placeholder
 `source.evalrdl_url` with your server/run URL, or use `source.local_folder` as below.
 
 For Claude Code, sign in with `claude auth login` and set `config.harness` in
@@ -36,7 +38,7 @@ config:
 This uses the configured Claude profile's model and reasoning defaults. Optional
 `model` and `effort` fields can select other values supported by your CLI.
 
-Readiness checks validate the harness login, advertised model capabilities, and requested
+Readiness checks validate harness authentication, advertised model capabilities, and requested
 services before retrieving data. Custom deployment IDs remain allowed. Results are
 saved under:
 

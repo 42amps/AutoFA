@@ -23,6 +23,7 @@ from autofa.harness.settings import (
     HARNESS_NAMES,
     behavior_judge_settings,
     harness_cli,
+    harness_endpoint,
     harness_model,
     judge_harness,
 )
@@ -77,6 +78,11 @@ class _AgentForm:
                                cfg.behavior_judge_harness if judge else cfg.harness,
                                self.change_harness)
         self.active_harness = judge_harness(cfg) if judge else cfg.harness
+        self.codex_auth = _Choice(
+            [("endpoint", "Detector endpoint"), ("login", "Codex login")],
+            cfg.codex_auth,
+            self.change_codex_auth,
+        )
         self.catalogs: dict[str, ModelCatalog] = {}
         self.drafts: dict[str, tuple[str, str, str, str]] = {}
         self.catalog_task = None
@@ -113,6 +119,8 @@ class _AgentForm:
             return ConditionalContainer(container, filter=Condition(condition))
 
         rows = [row("Harness", self.harness),
+                shown(row("Codex auth", self.codex_auth),
+                      lambda: self.active_harness == "codex"),
                 row("Model", self.model),
                 shown(row("Model ID", self.custom_model),
                       lambda: self.model.value == _CUSTOM_MODEL),
@@ -124,6 +132,8 @@ class _AgentForm:
 
         def fields():
             result = [self.harness.control]
+            if self.active_harness == "codex":
+                result.append(self.codex_auth.control)
             result.append(self.model.control)
             if self.model.value == _CUSTOM_MODEL:
                 result.append(self.custom_model)
@@ -174,7 +184,20 @@ class _AgentForm:
 
     async def load_models(self, harness):
         cli_path = harness_cli(self.original, harness)
-        catalog = await load_model_catalog_async(cli_path, harness=harness)
+        try:
+            endpoint = harness_endpoint(
+                replace(self.original, codex_auth=self.codex_auth.value),
+                harness,
+            )
+        except ValueError as exc:
+            if self.active_harness == harness:
+                self.catalog, self.loading = ModelCatalog(error=str(exc)), False
+                self.error = str(exc)
+                self.app.invalidate()
+            return
+        catalog = await load_model_catalog_async(
+            cli_path, harness=harness, endpoint=endpoint
+        )
         self.catalogs[harness] = catalog
         if self.active_harness == harness:
             self.apply_catalog(catalog)
@@ -209,6 +232,13 @@ class _AgentForm:
                 self.catalog_task.cancel()
             self.apply_catalog(self.catalogs[self.active_harness])
         else:
+            self.start_loading()
+
+    def change_codex_auth(self):
+        self.error = ""
+        self.catalogs.pop("codex", None)
+        if self.active_harness == "codex":
+            self.loading = True
             self.start_loading()
 
     def selected_model_id(self):
@@ -369,8 +399,12 @@ class _AgentForm:
                 if (self.active_harness != self.original.harness
                         and self.original.behavior_judge_harness == "auto"):
                     values.update(self.default_judge_settings())
+            if self.active_harness == "codex":
+                values["codex_auth"] = self.codex_auth.value
             candidate = replace(self.original, **values)
             if candidate != self.original:
+                if self.active_harness == "codex":
+                    harness_endpoint(candidate, "codex")
                 if thinking not in dict(modes):
                     raise ValueError("Choose a thinking setting supported by this model.")
                 if (self.show_effort() and self.selected_model() is not None

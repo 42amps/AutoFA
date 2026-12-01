@@ -61,6 +61,10 @@ def apply_review_result(scores: dict, result: dict, *, judge_harness: str) -> No
     scores["judge_effort"] = result.get("judge_effort")
     scores["judge_thinking"] = result.get("judge_thinking")
     scores["judge_thinking_budget_tokens"] = result.get("judge_thinking_budget_tokens")
+    if result.get("judge_endpoint") is not None:
+        scores["judge_endpoint"] = result["judge_endpoint"]
+    else:
+        scores.pop("judge_endpoint", None)
     scores["judge_rubric_hash"] = result.get("judge_rubric_hash")
     scores["judge_policy_hash"] = result.get("judge_policy_hash")
     scores["judge_objective_strategy"] = result.get("judge_objective_strategy")
