@@ -323,6 +323,11 @@ def test_uncaptured_request_retains_only_explicit_benchmark_task():
     assert result["task_statement"] == "The reported task"
     assert result["limitations"] == ["initial model request not recorded"]
     assert "SECRET" not in json.dumps(result)
+    raw["task_id"] = "task"
+    assert initial_request(raw, task="task", repeat=0)["task_statement"] == "The reported task"
+    raw["instance_config"]["problem_info"]["instance_id"] = "other"
+    assert initial_request(raw, task="task", repeat=0)["task_statement"] == ""
+    del raw["task_id"]
     del raw["instance_config"]["problem_info"]["instance_id"]
     assert initial_request(raw, task="task", repeat=0)["task_statement"] == ""
 

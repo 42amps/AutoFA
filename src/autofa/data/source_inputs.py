@@ -463,6 +463,8 @@ def initial_request(record: dict, *, task: str, repeat: int) -> dict[str, Any]:
                 f"Raw source task identity does not match rollout: expected {task!r}, "
                 f"got {canonical!r}"
             )
+        # problem_info may describe another task; keep its statement only on an exact match.
+        identity = problem.get("instance_id")
     elif (identity := problem.get("instance_id")) is not None:
         # Terminal Bench raw records namespace instance_id; the API uses task_name.
         # Accept only this known alias, with no contradictory task_name when present.
