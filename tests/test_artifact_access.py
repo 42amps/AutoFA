@@ -617,7 +617,7 @@ def test_transport_streams_identity_endpoint_and_retries_incomplete_body(tmp_pat
     )
     assert destination.read_bytes() == b"complete" and len(requests) == 2
     assert requests[0].full_url == (
-        "https://api.example/base/v1/rollouts/run/task%2Fone/0/artifacts/2/download"
+        "https://api.example/base/v1/rollouts/run/task%252Fone/0/artifacts/2/download"
     )
     assert delays and not destination.with_suffix(".partial").exists()
 

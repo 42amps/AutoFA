@@ -21,12 +21,17 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from autofa.data.execution_policy import is_evaluation_table
-from autofa.data.remote_api import DataApiClient, DataApiError
+from autofa.data.remote_api import (
+    TRACE_EXPORT_MAX_ROLLOUTS,
+    TRACE_EXPORT_MAX_URL_BYTES,
+    DataApiClient,
+    DataApiError,
+)
 from autofa.data.source_request_references import attach_event_requests
 
 INDEX_VERSION = 2
 DOWNLOAD_VERSION = 1
-SELECTION_BATCH_SIZE = 500
+SELECTION_BATCH_SIZE = TRACE_EXPORT_MAX_ROLLOUTS
 _ROLLOUT = ("run_id", "task_id", "repeat", "agent_ref")
 _EVENT = (*_ROLLOUT, "lane", "event_idx")
 _KEYS = {
@@ -595,10 +600,7 @@ class TraceArchives:
                  activity: Callable[[str], None] | None = None) -> None:
         self.root, self.api, self.run_id, self.progress = root, api, run_id, progress
         self.activity = activity
-        self.selections = ([None] if whole_run else [
-            identities[i:i + SELECTION_BATCH_SIZE]
-            for i in range(0, len(identities), SELECTION_BATCH_SIZE)
-        ])
+        self.selections = [None] if whole_run else _selection_batches(api, run_id, identities)
         self.locations = ({identity: 0 for identity in identities} if whole_run else {
             identity: index
             for index, selection in enumerate(self.selections) for identity in selection
@@ -635,3 +637,32 @@ class TraceArchives:
                 self.exports.append({"sha256": self.digest, "rollouts": selection})
                 self._exported.add(index)
         return self.current.rollout(task, repeat, lane=lane)
+
+
+def _selection_batches(
+    api: DataApiClient,
+    run_id: str,
+    identities: list[tuple[str, int]],
+) -> list[list[tuple[str, int]]]:
+    """Batch selectors by both API count and their actual encoded URL length."""
+    batches: list[list[tuple[str, int]]] = []
+    current: list[tuple[str, int]] = []
+    for identity in identities:
+        candidate = [*current, identity]
+        url = DataApiClient.trace_export_url(api, run_id, candidate)
+        if (
+            len(candidate) > SELECTION_BATCH_SIZE
+            or len(url.encode("ascii")) > TRACE_EXPORT_MAX_URL_BYTES
+        ):
+            if not current:
+                raise DataApiError("One rollout selector exceeds the safe encoded URL length")
+            batches.append(current)
+            current = [identity]
+            url = DataApiClient.trace_export_url(api, run_id, current)
+            if len(url.encode("ascii")) > TRACE_EXPORT_MAX_URL_BYTES:
+                raise DataApiError("One rollout selector exceeds the safe encoded URL length")
+        else:
+            current = candidate
+    if current:
+        batches.append(current)
+    return batches

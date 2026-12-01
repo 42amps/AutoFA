@@ -517,6 +517,22 @@ def test_recorded_requests_resolve_message_and_tool_hashes_without_truncation(tm
     assert len({e["lane"] for e in envelope["execution"]["events"]}) == 2
 
 
+def test_gym_native_import_uses_named_identity_and_preserves_slashes(tmp_path):
+    task = "suite/category/task"
+
+    def capture(record):
+        record["_ng_task_id"] = {"task_id": task}
+        record["task_name"] = f"benchmark/{task}"
+        record["ng_trajectory"] = {"model_calls": [{
+            "model_call_id": "model-call-1",
+            "request": {"messages": [{"role": "user", "content": "Inspect the task"}]},
+        }]}
+
+    row = first_row(import_local_run(gym_run(tmp_path / "gym", edit=capture)).parquet_path)
+    assert row["problem_id"] == task
+    assert "Read the file" in row["prompt_text"]
+
+
 @pytest.mark.parametrize("capture_only_call", [False, True])
 def test_model_call_capture_of_conversation_tool_calls_keeps_interval_navigation(
     tmp_path, capture_only_call,
