@@ -112,7 +112,12 @@ def recover_classifier(rt: Any, *, request: dict | None = None,
     baseline. All normal scoring/review remains required under the selected context.
     """
     from autofa.session import classifier_profiles as profiles
-    from autofa.session.detector_service import failure_kind, infrastructure_block, record_readiness
+    from autofa.session.detector_service import (
+        _hard_budget,
+        failure_kind,
+        infrastructure_block,
+        record_readiness,
+    )
     from autofa.session.smoke_work import CALLS_PER_PANEL, LLM_ROWS, SmokeBudgetExceeded, digest
     from autofa.session.usage import usage_scope
     from autofa.util.model_budget import model_call_budget
@@ -169,7 +174,9 @@ def recover_classifier(rt: Any, *, request: dict | None = None,
             if saved["policy"] != policy:
                 raise ValueError("Recovery policy changed; saved authorization must be preserved")
             prior = [row for row in saved["attempts"] if row["profile"] == target["name"]]
-            if len(prior) >= _ATTEMPTS_PER_PROFILE:
+            counted_attempts = sum(
+                not _hard_budget(row.get("diagnostic") or {}) for row in prior)
+            if counted_attempts >= _ATTEMPTS_PER_PROFILE:
                 continue
             now = datetime.now(UTC)
             if prior and prior[-1].get("next_retry_at", "") > now.isoformat():

@@ -319,6 +319,50 @@ def test_finalization_refreshes_only_stale_candidates_once(
     assert outcome["review"]["unresolved"] == ([gap, stale] if still_stale else [gap])
 
 
+@pytest.mark.parametrize("routing_changed", [False, True])
+def test_finalization_reconsiders_stale_skips_and_preserves_current_skips(
+    empty_finalization_runtime, monkeypatch, routing_changed,
+):
+    from autofa.metrics import final_validation_selection as selection
+
+    rt = empty_finalization_runtime
+    for name in ("stale", "current"):
+        rt.library.upsert(FeatureFunction(name=name, source=_REGEX_SOURCE, description=name))
+    assert tools_eval.evaluate_functions(mode="full")["ok"]
+    context = tools_eval._evaluation_context(rt)
+    monkeypatch.setattr(tools_eval, "_evaluation_context", lambda *args, **kwargs: context)
+    selections = []
+    retained = None
+
+    def select(runtime, *, progress, names):
+        nonlocal context, retained
+        selections.append(names)
+        if names is not None:
+            assert names == ["stale"]
+            return {"selected_names": names, "skipped": [], "unresolved": []}
+        stale = rt.library.get("stale")
+        skipped = selection._save_selection(
+            rt, stale, status="skipped", reason="Earlier checkpoint", grade="MAYBE")
+        assert selection.current_final_validation_skip(rt, stale)
+        if routing_changed:
+            context = "new-route"
+            assert tools_eval.evaluate_functions(names=["current"], mode="full")["ok"]
+        else:
+            stale.scores["behavior_n_no"] = 1
+        current = rt.library.get("current")
+        retained = selection._save_selection(
+            rt, current, status="skipped", reason="Current checkpoint", grade="MAYBE")
+        assert selection.current_final_validation_skip(rt, stale) is None
+        assert selection.current_final_validation_skip(rt, current) == retained
+        return {"selected_names": [], "skipped": [skipped, retained], "unresolved": []}
+
+    monkeypatch.setattr(selection, "prepare_final_validation", select)
+    outcome = finalization._evaluate_final_library(Console(file=StringIO()))
+    assert selections == [None, ["stale"]]
+    assert outcome["selected"] == ["stale"] and outcome["skipped"] == [retained]
+    assert rt.library.get("stale").scores["evaluation_context"] == context
+
+
 def test_finalization_persists_recovered_scores_and_renders_them_in_html(
     tmp_path, monkeypatch, stub_claim_compiler, no_paid_final_reviews,
 ):

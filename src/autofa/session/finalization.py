@@ -59,7 +59,10 @@ def evaluate_final_library(console: Console) -> dict:
 def _evaluate_final_library(console: Console) -> dict:
     from autofa.mcp.runtime import get_runtime
     from autofa.mcp.tools_eval import final_evaluate_functions
-    from autofa.metrics.final_validation_selection import CONTEXT_REFRESH_REASON
+    from autofa.metrics.final_validation_selection import (
+        CONTEXT_REFRESH_REASON,
+        current_final_validation_skip,
+    )
     from autofa.session.llm_readiness import recheck_saved_routing
     from autofa.session.validation_recovery import prepare_recovered_validation
 
@@ -72,7 +75,8 @@ def _evaluate_final_library(console: Console) -> dict:
         "Press Ctrl+C only to cancel "
         "final scoring; checkpoints will be kept for resuming.[/dim]"
     )
-    recheck_saved_routing(get_runtime(), console=console)
+    rt = get_runtime()
+    recheck_saved_routing(rt, console=console)
     _refresh_final_evaluations(console)
     prepare_recovered_validation(get_runtime())
     selection = _prepare_final_selection(console)
@@ -80,12 +84,16 @@ def _evaluate_final_library(console: Console) -> dict:
     # Recompute stale aggregates in their original scopes before reconsidering admission.
     stale = {row["name"] for row in selection.get("unresolved", [])
              if row.get("reason") == CONTEXT_REFRESH_REASON}
-    if stale and (refreshed := _refresh_final_evaluations(console, names=stale)):
-        retry = _prepare_final_selection(console, names=refreshed)
+    skipped_names = {row["name"] for row in selection.get("skipped", [])}
+    stale.update(fn.name for fn in rt.library.functions if fn.name in skipped_names
+                 and current_final_validation_skip(rt, fn) is None)
+    if stale:
+        _refresh_final_evaluations(console, names=stale)
+        retry = _prepare_final_selection(console, names=sorted(stale))
         selection["selected_names"].extend(retry["selected_names"])
-        selection["skipped"].extend(retry["skipped"])
-        selection["unresolved"] = [row for row in selection["unresolved"]
-                                   if row["name"] not in refreshed] + retry["unresolved"]
+        for key in ("skipped", "unresolved"):
+            selection[key] = [row for row in selection.get(key, [])
+                              if row["name"] not in stale] + retry[key]
     # The harness has closed its Live display by this point. Own the scoring
     # display here so progress remains visible for every harness and /stop path.
     with Progress(
