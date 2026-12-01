@@ -141,10 +141,12 @@ def _judge(method: str, *, provider: Any, agentic: Any) -> dict[str, Any]:
 
 
 def _agentic_judge(agentic: Any) -> dict[str, Any]:
+    endpoint = getattr(agentic, "endpoint", None)
     return {
         "provider": "agentic",
         "model": getattr(agentic, "model", None),
         "harness": getattr(agentic, "harness", None),
+        **({"base_url": endpoint.base_url} if endpoint is not None else {}),
         "reasoning_effort": getattr(agentic, "effort", None),
         "configured_max_turns": getattr(agentic, "max_turns", None),
         "configuration_sha256": (
@@ -328,6 +330,7 @@ def _runs(
         for field in (
             "kind",
             "base_url",
+            "run_uuid",
             "store_id",
             "dataset_contract",
             "metadata_watermark",

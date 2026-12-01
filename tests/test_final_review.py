@@ -981,3 +981,70 @@ def test_final_review_checkpoint_observes_stop_only_before_commit(tmp_path, monk
             assert saved.scores["final_review"] == receipt
             with pytest.raises(asyncio.CancelledError):
                 check_cancelled()
+
+
+def test_final_review_clears_inherited_endpoint_on_login_and_re_reviews_on_return(
+    tmp_path, monkeypatch, stub_claim_compiler,
+):
+    rt, fn = runtime(tmp_path, monkeypatch)
+    env_var = "SHARED_LLM_ENV"
+    rt.config.harness = "codex"
+    rt.config.behavior_judge_harness = "auto"
+    rt.config.codex_auth = "endpoint"
+    rt.config.feature_base_url = "https://endpoint-a.example/v1"
+    rt.config.feature_api_key_env = env_var
+
+    endpoint_calls = record_reviews(monkeypatch, status="supported")
+    monkeypatch.setattr(tools_eval, "run_detector", forbid)
+    assert final_review.final_review_functions()["ok"]
+    assert len(set(endpoint_calls)) == 3
+    assert fn.scores["judge_endpoint"] == "https://endpoint-a.example/v1"
+
+    # Re-running on the same endpoint without fresh reviews keeps its saved endpoint.
+    retained = final_review._merge_result(
+        fn.scores,
+        {},
+        fn.scores["behavior_verdicts"],
+        [row["item_id"] for row in fn.scores["behavior_verdicts"]],
+    )
+    assert retained["judge_endpoint"] == "https://endpoint-a.example/v1"
+
+    # Switching to login runs a fresh review and clears the stale endpoint identity.
+    rt.config.codex_auth = "login"
+    login_calls = record_reviews(monkeypatch, status="contradicted")
+    out = final_review.final_review_functions()
+    assert out["ok"] and out["reviewed"] == [fn.name]
+    assert len(set(login_calls)) == 3
+    assert "judge_endpoint" not in fn.scores
+    assert fn.scores["behavior_purity"] == 0
+
+    # Returning to endpoint A restores endpoint A's own archive (with its
+    # endpoint provenance), never the login judgments.
+    rt.config.codex_auth = "endpoint"
+    return_calls = record_reviews(monkeypatch, status="supported")
+    out = final_review.final_review_functions()
+    assert out["ok"] and out["reviewed"] == []
+    assert return_calls == []
+    assert fn.scores["judge_endpoint"] == "https://endpoint-a.example/v1"
+    assert fn.scores["behavior_purity"] == 1
+
+    # Without an endpoint-A archive or stage checkpoints, returning from login to
+    # endpoint A must re-review every item rather than reusing login judgments.
+    rt.config.codex_auth = "login"
+    fn.scores.pop("behavior_review_assessments", None)
+    out = final_review.final_review_functions()
+    assert out["ok"] and out["reviewed"] == [fn.name]
+    assert "judge_endpoint" not in fn.scores
+    assert fn.scores["behavior_purity"] == 0
+
+    import shutil
+
+    rt.config.codex_auth = "endpoint"
+    fn.scores.pop("behavior_review_assessments", None)
+    shutil.rmtree(rt.run.run_dir() / "behavior_judge" / "checkpoints")
+    return_calls_2 = record_reviews(monkeypatch, status="supported")
+    out = final_review.final_review_functions()
+    assert out["ok"] and out["reviewed"] == [fn.name]
+    assert len(set(return_calls_2)) == 3
+    assert fn.scores["judge_endpoint"] == "https://endpoint-a.example/v1"
+    assert fn.scores["behavior_purity"] == 1

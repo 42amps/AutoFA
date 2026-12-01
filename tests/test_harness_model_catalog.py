@@ -15,6 +15,7 @@ import pytest
 from autofa.harness import model_catalog
 from autofa.harness.claude_transport import CLAUDE_MAX_BUFFER_SIZE
 from autofa.harness.model_catalog import HarnessModel, ModelCatalog
+from autofa.llm.endpoints import LLMEndpoint
 
 
 def test_parse_catalog_preserves_harness_aliases_and_capabilities():
@@ -212,6 +213,11 @@ def _install_codex_process(monkeypatch, *, pages=None, wait=False, error=None):
     async def create_process(*args, **kwargs):
         state["args"] = args
         state["kwargs"] = kwargs
+        environment = kwargs.get("env") or {}
+        if environment.get("CODEX_HOME"):
+            state["config"] = (
+                Path(environment["CODEX_HOME"]) / "config.toml"
+            ).read_text()
         return Process()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
@@ -236,6 +242,38 @@ def test_codex_discovery_initializes_then_paginates_without_starting_thread(monk
     assert messages[0]["params"]["capabilities"] == {"explicitGatewayOauth": True}
     assert messages[2]["params"] == {"limit": 100, "includeHidden": False}
     assert messages[3]["params"]["cursor"] == "page-2"
+
+
+def test_codex_model_catalog_uses_endpoint_without_login(monkeypatch):
+    env_var = "SHARED_LLM_ENV"
+    value = "private-endpoint-value"
+    monkeypatch.setenv(env_var, value)
+    state = _install_codex_process(monkeypatch)
+
+    catalog = model_catalog.load_model_catalog(
+        harness="codex",
+        endpoint=LLMEndpoint("https://gateway.example/v1", env_var, "", {}),
+    )
+
+    assert catalog.models
+    assert state["kwargs"]["env"][env_var] == value
+    assert "https://gateway.example/v1" in state["config"]
+    assert env_var in state["config"]
+    assert value not in state["config"]
+
+
+def test_codex_model_catalog_surfaces_actionable_endpoint_setup_error(monkeypatch):
+    env_var = "MISSING_CATALOG_ENV"
+    monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.setattr(model_catalog, "_find_codex_cli", lambda cli_path=None: "/fake/codex")
+
+    catalog = model_catalog.load_model_catalog(
+        harness="codex",
+        endpoint=LLMEndpoint("https://gateway.example/v1", env_var, "", {}),
+    )
+
+    assert catalog.models == ()
+    assert env_var in catalog.error
 
 
 @pytest.mark.parametrize("pages", [

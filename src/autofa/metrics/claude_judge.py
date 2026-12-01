@@ -25,6 +25,7 @@ from autofa.behavior_policy import validate_behavior_strictness
 from autofa.defaults import default_value
 from autofa.harness.claude_transport import CLAUDE_MAX_BUFFER_SIZE
 from autofa.harness.thinking import reasoning_options
+from autofa.llm.endpoints import LLMEndpoint
 from autofa.metrics.claim_compiler import (
     ClaimCompilationError,
     compile_claim_contract,
@@ -1486,6 +1487,8 @@ def _run_review(
         from autofa.metrics.codex_judge import run_codex_judge_session
 
         runner = run_codex_judge_session
+    else:
+        kwargs.pop("endpoint", None)
 
     async def attempts():
         options = dict(kwargs)
@@ -1581,6 +1584,7 @@ def _run_single_review(
     thinking: str | None = None,
     thinking_budget_tokens: int | None = None,
     harness: str = "claude",
+    endpoint: LLMEndpoint | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Run, validate and persist one independently auditable review stage."""
     if thinking_budget_tokens is None:
@@ -1594,6 +1598,8 @@ def _run_single_review(
             "prompt": prompt, "cwd": review.directory, "model": model,
             "cli_path": cli_path, "review": review, "max_turns": max_turns,
         }
+        if endpoint is not None:
+            kwargs["endpoint"] = endpoint
         if system_prompt is not None:
             kwargs["system_prompt"] = system_prompt
         if cancel_event is not None:
@@ -1682,6 +1688,7 @@ def _checkpointed_review(
     thinking: str | None = None,
     thinking_budget_tokens: int | None = None,
     harness: str = "claude",
+    endpoint: LLMEndpoint | None = None,
     recovery_id: str | None = None,
     review_batch_context: dict | None = None,
     supporting_passage_resolver=None,
@@ -1747,6 +1754,7 @@ def _checkpointed_review(
         system_prompt=system_prompt,
         cancel_event=cancel_event,
         effort=effort, thinking=thinking, thinking_budget_tokens=thinking_budget_tokens,
+        endpoint=endpoint,
         **backend_arguments(harness),
     )
     if (verdict.get("processing_status") == "completed"
@@ -1792,6 +1800,7 @@ def judge_behavior_with_claude(  # noqa: C901
     thinking: str | None = None,
     thinking_budget_tokens: int | None = None,
     harness: str = "claude",
+    endpoint: LLMEndpoint | None = None,
     _resume_policy_hash: str | None = None,
     _recovery_id: str | None = None,
     _retry_compilation: bool = False,
@@ -1824,6 +1833,8 @@ def judge_behavior_with_claude(  # noqa: C901
                 "judge_behavior_strictness": behavior_strictness,
                 **judge_reasoning_metadata(harness=harness, thinking=thinking, effort=effort,
                                            thinking_budget_tokens=thinking_budget_tokens)}
+    if endpoint is not None:
+        settings["judge_endpoint"] = endpoint.base_url
     if len(items) != len(assigned_labels):
         raise ValueError("each judge item must have exactly one assigned label")
     if failure_localisations is not None and len(failure_localisations) != len(items):
@@ -1859,6 +1870,7 @@ def judge_behavior_with_claude(  # noqa: C901
         "objective_guidance": objective_guidance,
         "guidance": analysis_guidance, "model": model,
         **({"harness": harness} if harness != "claude" else {}),
+        **({"endpoint": settings["judge_endpoint"]} if endpoint is not None else {}),
         "max_chars": max_chars, "max_turns": max_turns,
         "judge_contract_version": JUDGE_CONTRACT_VERSION, "evidence_version": EVIDENCE_VERSION,
         "evidence_projection_hash": evidence_projection_hash(),
@@ -1916,6 +1928,7 @@ def judge_behavior_with_claude(  # noqa: C901
                 model=model, cli_path=cli_path, directory=batch_dir / "compilation",
                 cache_dir=pack_dir / "compilations", retry_failed=_retry_compilation,
                 behavior_strictness=behavior_strictness,
+                endpoint=endpoint,
                 **backend_arguments(harness),
                 **judge_reasoning_arguments(harness=harness, thinking=thinking, effort=effort,
                                             thinking_budget_tokens=thinking_budget_tokens),
@@ -2021,6 +2034,7 @@ def judge_behavior_with_claude(  # noqa: C901
                 cancel_event=cancel_active if workers > 1 else None,
                 **({"recovery_id": _recovery_id} if _recovery_id else {}),
                 effort=effort, thinking=thinking, thinking_budget_tokens=thinking_budget_tokens,
+                endpoint=endpoint,
                 **backend_arguments(harness),
             )
             item_sessions = []

@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from autofa.llm.endpoints import LLMEndpoint
 from autofa.metrics.claim_contract import contract_behavior_strictness
 from autofa.metrics.judge_backend import judge_reasoning_metadata
 from autofa.metrics.judge_budget import ReviewBudget, ReviewBudgetError, recovery_prompt
@@ -49,6 +50,7 @@ def _session_metadata(result, *, model: str, effort: str | None) -> dict[str, An
 async def run_codex_compiler(
     *, prompt: str, model: str, cli_path: str | None, directory: Path, attempt: int,
     system_prompt: str, effort: str | None = None,
+    endpoint: LLMEndpoint | None = None,
 ) -> str:
     async def deny_tool(name, args):
         return {"success": False,
@@ -57,6 +59,7 @@ async def run_codex_compiler(
     result = await _run_turn(
         prompt=prompt, system_prompt=system_prompt, model=model, cwd=str(directory),
         cli_path=cli_path, effort=None if effort in (None, "default") else effort,
+        endpoint=endpoint,
         tools=[], call_tool=deny_tool, restricted=True, timeout_s=180, max_tool_calls=0,
         usage_role="compiler",
     )
@@ -103,6 +106,7 @@ async def run_codex_judge_session(
     *, prompt: str, cwd: Path, model: str, cli_path: str | None, review: EvidenceReview,
     max_turns: int = 64, system_prompt: str | None = None, resume: str | None = None,
     effort: str | None = None, budget: ReviewBudget | None = None,
+    endpoint: LLMEndpoint | None = None,
 ) -> str:
     from autofa.metrics.claude_judge import (
         MAX_COMPLETION_REPAIRS,
@@ -166,6 +170,7 @@ async def run_codex_judge_session(
                 )) if system_prompt is None else system_prompt),
                 model=model, cwd=str(cwd), cli_path=cli_path,
                 effort=None if effort in (None, "default") else effort,
+                endpoint=endpoint,
                 tools=tools, call_tool=call_tool, restricted=True, resume=resume,
                 on_thread=on_thread, on_event=on_event, max_tool_calls=budget.remaining,
                 connection=connection,
@@ -189,6 +194,7 @@ async def run_codex_judge_session(
                     )) if system_prompt is None else system_prompt),
                     model=model, cwd=str(cwd), cli_path=cli_path,
                     effort=None if effort in (None, "default") else effort,
+                    endpoint=endpoint,
                     tools=tools, call_tool=call_tool, restricted=True, resume=None,
                     on_thread=on_thread, on_event=on_event, max_tool_calls=budget.remaining,
                     connection=connection,

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""AutoFA discovery through the installed Codex app server and its login."""
+"""AutoFA discovery through the installed Codex app server."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from autofa.harness.base import BatchSessionCancelled
 from autofa.harness.claude import TurnResult
 from autofa.harness.commands import handle_local_command
 from autofa.harness.model_catalog import _find_codex_cli
+from autofa.llm.endpoints import LLMEndpoint
 from autofa.mcp.server import codex_tool_response, codex_tool_specs, invoke_tool
 from autofa.session.recovery import drain_discovery_tools
 from autofa.ui.activity import AgentActivity
@@ -34,11 +35,13 @@ class CodexHarness:
     """Keep AutoFA tools in process while Codex owns its persistent conversation."""
 
     name = "codex"
+    endpoint: LLMEndpoint | None = None
 
     def __init__(
         self, model: str | None = None, cli_path: str | None = None, *,
         thinking: str | None = None, effort: str | None = None,
         thinking_budget_tokens: int | None = None,
+        endpoint: LLMEndpoint | None = None,
     ) -> None:
         from autofa.defaults import default_value, harness_default
 
@@ -57,6 +60,7 @@ class CodexHarness:
         self.model = model
         self.cli_path = _find_codex_cli(cli_path)
         self.effort = None if effort == "default" else effort
+        self.endpoint = endpoint
 
     def _restore_discovery_model(self, directory: Path, session_id: str | None) -> None:
         """Keep a run's capacity fallback without changing its requested settings."""
@@ -120,7 +124,11 @@ class CodexHarness:
         from autofa.session.status_log import append_status
 
         try:
-            catalog = await load_model_catalog_async(self.cli_path, harness="codex")
+            catalog = await load_model_catalog_async(
+                self.cli_path,
+                harness="codex",
+                endpoint=self.endpoint,
+            )
         except (OSError, ValueError, RuntimeError):
             log.warning("Could not load Codex capacity fallback models", exc_info=True)
             return False
@@ -314,7 +322,12 @@ class CodexHarness:
             console.print("[dim]Compacting Codex conversation…[/dim]")
         result = None
         try:
-            result = await compact_codex_thread(thread_id=resume, cwd=cwd, cli_path=self.cli_path)
+            result = await compact_codex_thread(
+                thread_id=resume,
+                cwd=cwd,
+                cli_path=self.cli_path,
+                endpoint=self.endpoint,
+            )
             if result.status == "interrupted":
                 return TurnResult(session_id=resume, stopped=True)
             if result.error or result.status != "completed":
@@ -419,6 +432,7 @@ class CodexHarness:
                     prompt=prompt, system_prompt=system_prompt, model=model, cwd=cwd,
                     tools=specs, call_tool=call_tool, effort=effort, cli_path=self.cli_path,
                     resume=resume, on_event=on_event, on_thread=on_thread,
+                    endpoint=self.endpoint,
                 )
                 session_id = result.thread_id or session_id
                 if session_id:
@@ -500,7 +514,8 @@ class CodexHarness:
         prepare_step()
         console.print(Panel(
             f"[bold {GREEN}]AutoFA[/] session  ·  harness=codex\n"
-            f"[dim]auth=Codex login  model={self._active_model}[/dim]\n"
+            f"[dim]auth={'endpoint' if self.endpoint is not None else 'Codex login'}  "
+            f"model={self._active_model}[/dim]\n"
             "[dim]Commands: /help /library /goal /dashboard /clean[/dim]\n"
             "[dim]/save saves + publishes the report; "
             "/exit or /quit also ends the session[/dim]\n"

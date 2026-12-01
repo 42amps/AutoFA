@@ -6,13 +6,14 @@
 
 ## Credentials and harness selection
 
-Use the [quick start](../README.md#quick-start) to install and launch. Sign in with the CLI selected
-in **Settings > LLM endpoints > AutoFA harness**: `codex login` or
-`claude auth login`. Make its executable available on `PATH`, or set
+Use the [quick start](../README.md#quick-start) to install and launch. Make the CLI selected
+in **Settings > LLM endpoints > AutoFA harness** available on `PATH`, or set
 `AUTOFA_CODEX_CLI` / `AUTOFA_CLAUDE_CLI` to its path. Claude also supports
 `ANTHROPIC_API_KEY` with the binary bundled in `claude-agent-sdk`, or a sandbox's
-`CLAUDE_CODE_EXECPATH`. The behavior judge uses its selected harness's credentials;
-LLM detectors use the separately configured [LLM endpoint](llm-endpoints.md#llm-endpoints).
+`CLAUDE_CODE_EXECPATH`. Codex uses the configured detector endpoint by default and
+does not require `codex login`. Set `codex_auth = "login"` to use an existing Codex
+account login instead. The behavior judge uses its selected harness's authentication; LLM
+detectors use the configured [LLM endpoint](llm-endpoints.md#llm-endpoints).
 
 For Codex behavioral reviews on hosts where creating a fresh SQLite index times out,
 set `AUTOFA_CODEX_EPHEMERAL_REVIEW=1` for the AutoFA process. This starts a fresh
@@ -47,10 +48,13 @@ explicit instead of becoming negative labels. Batch YAML can also require a work
 endpoint with `require_llm_detectors: true` under `execution`; it cannot turn off a
 requirement set in `autofa.toml`.
 
-Saved settings take priority. On first launch, AutoFA checks `codex login status` and `claude auth status`, prefers authenticated
-Codex, and falls back to authenticated Claude Code. If neither is available, that
-automatic setup exits with sign-in instructions without saving a config. Checks
-have a five-second timeout per CLI and do not verify model access or quotas.
+Saved settings take priority. On first launch, AutoFA prefers Codex when a
+Detector LLM endpoint and its credentials are ready (without checking account
+login); if no endpoint is configured yet, it accepts an existing `codex login`
+session (saving `codex_auth = "login"`), or falls back to authenticated Claude
+Code. Existing saved Codex configurations without `codex_auth` migrate to
+`codex_auth = "login"` unless a deployment preset overrides it. Account checks
+have a five-second timeout and do not verify model access or quotas.
 `autofa --help` is available without a configured harness.
 
 ## Configuration (`autofa.toml`)
@@ -153,6 +157,7 @@ The example below shows the base defaults with Codex selected:
 
 ```toml
 harness = "codex"
+codex_auth = "endpoint"  # Reuse feature_*, falling back to hub_*; no Codex login.
 top_x = 5
 max_rounds = 5
 min_failure_modes = 4  # Supported Good detectors; continue until met. 0 disables.
@@ -548,7 +553,7 @@ fields take the current defaults. Resuming an existing run retains its saved sco
 a new Continue run uses the current objective behavior described above.
 
 For a bounded unattended pilot, use
-`autofa new --api-run RUN_ID --optimization balanced --rounds 2 --min-failure-modes 0 --once`.
+`autofa new --api-run RUN_UUID --optimization balanced --rounds 2 --min-failure-modes 0 --once`.
 `--rounds` bypasses the depth picker for New/Continue; disabling the minimum prevents
 automatic extra rounds. Resume keeps the original run's objective and discovery state.
 

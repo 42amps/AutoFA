@@ -102,6 +102,7 @@ def _review_sample(scores: Mapping[str, Any]) -> tuple | None:
     return (tuple(sorted(item_ids)), *(scores.get(key) for key in keys),
             scores.get("judge_effort"), scores.get("judge_rubric_hash"),
             scores.get("judge_thinking"), scores.get("judge_thinking_budget_tokens"),
+            scores.get("judge_endpoint"),
             scores.get("behavior_review_phase"))
 
 

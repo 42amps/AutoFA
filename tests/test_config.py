@@ -29,7 +29,12 @@ from autofa.config import (
     parse_exploration_seed,
     resolve_objective_axes,
 )
-from autofa.harness.settings import behavior_judge_settings, harness_model
+from autofa.harness.settings import (
+    behavior_judge_settings,
+    endpoint_readiness_problem,
+    harness_endpoint,
+    harness_model,
+)
 
 from support.config import save_config
 
@@ -941,15 +946,94 @@ def test_judge_can_use_a_different_harness_from_discovery():
 
 def test_codex_configuration_roundtrip_accepts_extended_effort(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOFA_CONFIG", str(tmp_path / "autofa.toml"))
-    cfg = Config(harness="codex", model="gpt-6-luna", effort="ultra",
+    cfg = Config(harness="codex", codex_auth="login", model="gpt-6-luna", effort="ultra",
                  behavior_judge_model="gpt-6.1-sol", behavior_judge_effort="ultra")
     save_config(cfg)
     loaded = load_config()
     assert loaded.harness == "codex" and loaded.effort == "ultra"
+    assert loaded.codex_auth == "login"
     assert loaded.behavior_judge_harness == "auto"
     # Claude's SDK has no "ultra" effort, so the same judge effort fails there.
     save_config(replace(cfg, behavior_judge_harness="claude"))
     with pytest.raises(ValueError, match="behavior_judge_effort"):
+        load_config()
+
+
+def test_codex_endpoint_reuses_existing_detector_endpoint(monkeypatch):
+    env_var = "SHARED_LLM_ENV"
+    monkeypatch.setenv(env_var, "present")
+    cfg = Config(
+        hub_base_url="https://gateway.example/v1",
+        hub_api_key_env=env_var,
+        feature_base_url="",
+        feature_api_key_env="",
+    )
+
+    endpoint = harness_endpoint(cfg, "codex")
+
+    assert Config().codex_auth == "endpoint"
+    assert harness_endpoint(cfg, "claude") is None
+    assert endpoint is not None
+    assert (endpoint.base_url, endpoint.api_key_env) == (
+        "https://gateway.example/v1",
+        env_var,
+    )
+    assert endpoint_readiness_problem(endpoint) is None
+    monkeypatch.delenv(env_var)
+    assert endpoint_readiness_problem(endpoint) == (
+        f"environment variable {env_var} is not set"
+    )
+    assert harness_endpoint(replace(cfg, codex_auth="login"), "codex") is None
+
+
+def test_codex_endpoint_identity_separates_behavior_reviews():
+    from autofa.mcp import tools_eval
+
+    env_var = "SHARED_LLM_ENV"
+    fn = {"name": "f", "description": "d", "source": "def detect(item):\n    return True\n"}
+    first = Config(harness="codex", feature_base_url="https://a.example/v1",
+                   feature_api_key_env=env_var)
+    settings = {name: tools_eval._review_settings(cfg)[2] for name, cfg in {
+        "first": first, "second": replace(first, feature_base_url="https://b.example/v1"),
+        "login": replace(first, codex_auth="login")}.items()}
+
+    assert settings["first"]["judge_endpoint"] == "https://a.example/v1"
+    assert "judge_endpoint" not in settings["login"]
+    keys = {tools_eval._review_key(fn, value, None) for value in settings.values()}
+    assert len(keys) == 3
+    assert not tools_eval._review_settings_match(settings["first"], settings["second"])
+    assert not tools_eval._review_settings_match(settings["first"], settings["login"])
+    assert tools_eval._review_settings_match(settings["first"], settings["first"])
+
+
+def test_existing_codex_config_without_codex_auth_migrates_to_login(
+    tmp_path, monkeypatch,
+):
+    path = tmp_path / "autofa.toml"
+    path.write_text('harness = "codex"\nmodel = "gpt-6-astra"\n')
+    monkeypatch.setenv("AUTOFA_CONFIG", str(path))
+
+    inspected = load_config(read_only=True)
+    loaded = load_config()
+
+    assert inspected.codex_auth == "login"
+    assert loaded.codex_auth == "login"
+    assert tomllib.loads(path.read_text())["codex_auth"] == "login"
+
+
+def test_site_preset_codex_auth_overrides_legacy_codex_migration(deployment, project):
+    deployment.write_text('codex_auth = "endpoint"\n')
+    root, _ = project
+    path = root / "autofa.toml"
+    path.write_text('harness = "codex"\nmodel = "gpt-6-astra"\n')
+
+    assert load_config().codex_auth == "endpoint"
+
+
+def test_unknown_codex_auth_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOFA_CONFIG", str(tmp_path / "autofa.toml"))
+    save_config(Config(codex_auth="password"))
+    with pytest.raises(ValueError, match="codex_auth"):
         load_config()
 
 
@@ -1020,6 +1104,7 @@ def test_harness_fallbacks_follow_toml_edits_without_module_reload(monkeypatch):
     monkeypatch.setattr(codex, "CodexHarness", lambda **kwargs: kwargs)
     assert claude.get_harness("codex", "configured-claude") == {
         "model": "configured-discovery", "cli_path": None, "effort": "high",
+        "endpoint": harness_endpoint(None, "codex"),
     }
     monkeypatch.setattr(claude, "ensure_claude_auth", lambda **kwargs: None)
     harness = claude.ClaudeHarness()
@@ -1038,6 +1123,7 @@ def test_harness_factory_uses_profile_defaults_without_replacing_explicit_contro
     monkeypatch.setattr(claude, "ensure_claude_auth", lambda **kwargs: pytest.fail("Claude auth"))
     assert claude.get_harness("codex", "claude-opus-5-5", cfg=cfg) == {
         "model": "profile-discovery", "effort": "ultra", "cli_path": "/profile/codex",
+        "endpoint": harness_endpoint(cfg, "codex"),
     }
     explicit = claude.get_harness("codex", "private-model", effort="low", cfg=cfg)
     assert explicit["model"] == "private-model" and explicit["effort"] == "low"

@@ -72,7 +72,8 @@ def merge_expanded_review(original: dict, additional: dict) -> dict:
     if original_ids & {row["item_id"] for row in additional["verdicts"]}:
         raise ValueError("An additional review cannot replace original findings")
     for key in ("claim_hash", "judge_policy_hash", "judge_model", "judge_harness",
-                "judge_effort", "judge_thinking", "judge_thinking_budget_tokens"):
+                "judge_effort", "judge_thinking", "judge_thinking_budget_tokens",
+                "judge_endpoint"):
         if original.get(key) != additional.get(key):
             raise ValueError(f"Expanded review changed its frozen {key}")
     result = deepcopy(original)

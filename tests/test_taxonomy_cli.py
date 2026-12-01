@@ -318,6 +318,7 @@ def _discovery_cli(monkeypatch, run_session):
 
     monkeypatch.setattr(discovery_cli, "load_config",
                         lambda: Config(analysis_outputs=["agent"], data_api_base_url=""))
+    monkeypatch.setattr("autofa.run_spec.preflight_autofa_config", lambda config: None)
     monkeypatch.setattr("autofa_library_server.local.managed_dashboard",
                         lambda **kwargs: nullcontext(False))
     monkeypatch.setattr("autofa.session.runner.run_session", run_session)
@@ -432,19 +433,52 @@ def test_saved_whole_run_selection_can_be_refined(monkeypatch, capsys) -> None:
     }])
     save_cohort(cohort)
 
+    run_uuid = "0123456789abcdef" * 2
+    sql: list[str] = []
+
     class Api:
         base_url = "https://runs.example"
 
         def __init__(self, *args, **kwargs):
-            self.pages = [[_scored("failed", 0.0)], []]
+            self.pages = [[_scored("failed", 0.0)]]
 
-        def query_analytics(self, sql):
+        def get_run(self, run_id):
+            return {"run_id": "run", "run_uuid": run_uuid}
+
+        def query_analytics(self, query):
+            sql.append(query)
             return {"rows": self.pages.pop(0)}
 
     monkeypatch.setattr(cli, "DataApiClient", Api)
 
     assert cli.main(["--input", cohort.id, "--dry-run"]) == 0
     assert "1 rollout(s) selected" in capsys.readouterr().out
+    # The selection was saved before run_uuid was recorded; the catalog supplies it.
+    [query] = sql
+    assert f"FROM di.rollouts WHERE run_uuid = '{run_uuid}' ORDER BY" in query
+
+
+def test_partial_reward_warning_queries_the_run_by_uuid(capsys) -> None:
+    run_uuid = "0123456789abcdef" * 2
+    sql: list[str] = []
+
+    class Api:
+        base_url = "https://runs.example"
+
+        def get_run(self, run_id):
+            return {"run_id": run_id, "run_uuid": run_uuid}
+
+        def query_analytics(self, query):
+            sql.append(query)
+            return {"rows": [{"task_id": "partial"}]}
+
+    cohort = Cohort(runs_where="", where="", rows=[], sources=[
+        {"kind": "remote", "base_url": "https://runs.example", "run_id": "run"},
+    ])
+    cli._warn_partial_rewards(cohort, Api())
+    [query] = sql
+    assert query.startswith(f"SELECT task_id FROM di.rollouts WHERE run_uuid = '{run_uuid}' AND ")
+    assert "partial rewards exist in run;" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("reward", [None, 1.0], ids=["unscored", "success"])
@@ -1342,3 +1376,49 @@ def test_fresh_llm_agentic_workflow_persists_review_configuration(tmp_path) -> N
 
     # A failed and a completed review group under the same judge configuration.
     assert configurations[0] == configurations[1]
+
+
+def test_deferred_agentic_preflight_uses_codex_endpoint_without_login(monkeypatch) -> None:
+    from autofa.config import Config
+    from autofa.taxonomy.manifest import _agentic_judge
+
+    monkeypatch.setattr(
+        "autofa.harness.model_catalog._find_codex_cli",
+        lambda cli_path: "/usr/bin/codex",
+    )
+    monkeypatch.setattr(
+        "autofa.harness.settings._authentication_status",
+        lambda *args: pytest.fail("Endpoint mode must not check codex login"),
+    )
+    cfg = Config(
+        harness="codex",
+        codex_auth="endpoint",
+        feature_base_url="http://localhost:8000/v1",
+        feature_api_key_env="none",
+        behavior_judge_harness="auto",
+    )
+    provider = agentic_review.AgenticClassificationProvider.from_config(
+        cfg,
+        max_turns=16,
+        preflight=False,
+    )
+    classifier = TaxonomyClassifier(
+        load_taxonomy(None),
+        None,
+        first_pass="agentic",
+        second_pass="off",
+        agentic_provider=provider,
+    )
+
+    cli._preflight_classifier(classifier, methods={"agentic"})
+
+    assert classifier.agentic_provider is not None
+    assert classifier.agentic_provider.cli_path == "/usr/bin/codex"
+    assert _agentic_judge(classifier.agentic_provider)["base_url"] == "http://localhost:8000/v1"
+    login_provider = agentic_review.AgenticClassificationProvider.from_config(
+        Config(harness="codex", codex_auth="login", behavior_judge_harness="auto"),
+        max_turns=16,
+        preflight=False,
+    )
+    assert "base_url" not in _agentic_judge(login_provider)
+    assert login_provider.configuration_sha256() != provider.configuration_sha256()

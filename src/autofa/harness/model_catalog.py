@@ -17,6 +17,7 @@ from typing import Any
 
 from autofa.harness.claude_cli import find_claude_cli
 from autofa.harness.claude_transport import CLAUDE_MAX_BUFFER_SIZE
+from autofa.llm.endpoints import LLMEndpoint
 
 
 @dataclass(frozen=True)
@@ -228,16 +229,25 @@ async def _stop_codex_process(process: asyncio.subprocess.Process) -> None:
 
 
 async def _load_codex_model_catalog_async(
-    cli_path: str | None = None, *, timeout_s: float = 15.0,
+    cli_path: str | None = None,
+    *,
+    timeout_s: float = 15.0,
+    endpoint: LLMEndpoint | None = None,
 ) -> ModelCatalog:
     """Read Codex's model/list catalog; never start a thread or inference turn."""
     try:
         binary = _find_codex_cli(cli_path)
         with TemporaryDirectory(prefix="autofa-codex-models-") as cwd:
+            environment = None
+            if endpoint is not None:
+                from autofa.harness.codex_app_server import _prepare_endpoint_environment
+
+                environment = _prepare_endpoint_environment(endpoint, Path(cwd) / ".codex")
             process = await asyncio.create_subprocess_exec(
                 binary, "app-server", "--listen", "stdio://", cwd=cwd,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, limit=1024 * 1024,
+                env=environment,
             )
             try:
                 async with asyncio.timeout(timeout_s):
@@ -272,6 +282,12 @@ async def _load_codex_model_catalog_async(
         return ModelCatalog(error="Codex model discovery timed out. Retry or enter a model ID.")
     except FileNotFoundError:
         return ModelCatalog(error="Codex was not found. Install Codex CLI to browse its models.")
+    except (RuntimeError, ValueError) as exc:
+        if endpoint is not None and str(exc).startswith("Codex endpoint is not ready:"):
+            return ModelCatalog(error=f"Could not load Codex models: {exc}")
+        return ModelCatalog(
+            error="Could not load Codex models. Check its authentication and setup.",
+        )
     except Exception:
         return ModelCatalog(
             error="Could not load Codex models. Check its authentication and setup.",
@@ -279,7 +295,11 @@ async def _load_codex_model_catalog_async(
 
 
 async def load_model_catalog_async(
-    cli_path: str | None = None, *, harness: str = "claude", timeout_s: float = 15.0,
+    cli_path: str | None = None,
+    *,
+    harness: str = "claude",
+    timeout_s: float = 15.0,
+    endpoint: LLMEndpoint | None = None,
 ) -> ModelCatalog:
     """Ask the selected installed harness for its models without inference.
 
@@ -289,12 +309,27 @@ async def load_model_catalog_async(
     if harness == "claude":
         return await _load_claude_model_catalog_async(cli_path, timeout_s=timeout_s)
     if harness == "codex":
-        return await _load_codex_model_catalog_async(cli_path, timeout_s=timeout_s)
+        return await _load_codex_model_catalog_async(
+            cli_path,
+            timeout_s=timeout_s,
+            endpoint=endpoint,
+        )
     return ModelCatalog(error=f"Model discovery is unavailable for harness: {harness}")
 
 
 def load_model_catalog(
-    cli_path: str | None = None, *, harness: str = "claude", timeout_s: float = 15.0,
+    cli_path: str | None = None,
+    *,
+    harness: str = "claude",
+    timeout_s: float = 15.0,
+    endpoint: LLMEndpoint | None = None,
 ) -> ModelCatalog:
     """Synchronous entry point for callers outside an event loop."""
-    return asyncio.run(load_model_catalog_async(cli_path, harness=harness, timeout_s=timeout_s))
+    return asyncio.run(
+        load_model_catalog_async(
+            cli_path,
+            harness=harness,
+            timeout_s=timeout_s,
+            endpoint=endpoint,
+        )
+    )
