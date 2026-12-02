@@ -19,7 +19,7 @@ from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from contextvars import copy_context
-from copy import copy
+from copy import copy, deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -669,7 +669,9 @@ def _taxonomy_parent_records(
                 document = loaded
         for record in read_classifications(path):
             if has_usable_first_pass(record):
-                row = {**record, "_results_path": str(path.resolve())}
+                row = deepcopy(record)
+                row["_results_path"] = str(path.resolve())
+                row["_record_sha256"] = classification_sha256(record)
                 rows.append(report.apply_classification_manifest(row, document))
     views = report.classification_judge_views(
         rows,
@@ -2153,7 +2155,7 @@ def _saved_parent_sha256s(args: argparse.Namespace) -> dict[str, str] | None:
     if not isinstance(parents, dict):
         return None
     return {
-        rollout_id: classification_sha256(parent)
+        rollout_id: str(parent.get("_record_sha256") or classification_sha256(parent))
         for rollout_id, parent in parents.items()
         if isinstance(parent, dict)
     }

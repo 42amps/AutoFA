@@ -330,7 +330,10 @@ def test_existing_results_can_receive_second_pass_from_exact_evidence_cache(
                      "--second-pass", "off", "--output", str(first)]) == 0
     assert len(calls) == 1
     assert preflights == ["immediate"]
+    [first_record] = read_classifications(first)
     first_manifest = json.loads(manifest_path(first).read_text(encoding="utf-8"))
+    first_manifest["judge"]["base_url"] = JUDGE_URL
+    manifest_path(first).write_text(json.dumps(first_manifest), encoding="utf-8")
     # The review must not need the saved selection: the evidence cache is exact.
     shutil.rmtree(cohorts_root())
 
@@ -346,6 +349,9 @@ def test_existing_results_can_receive_second_pass_from_exact_evidence_cache(
     assert "first_pass" in calls[-1]
     assert record["second_pass"]["status"] == "completed"
     assert record["parent_classification"]["results_path"] == str(first.resolve())
+    assert record["parent_classification"]["record_sha256"] == cli.classification_sha256(
+        first_record
+    )
     second_manifest = json.loads(manifest_path(second).read_text(encoding="utf-8"))
     assert second_manifest["runs"] == first_manifest["runs"]
     assert second_manifest["reference_data"] == first_manifest["reference_data"]
