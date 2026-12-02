@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from autofa.data.cohort import Cohort, load_cohort, save_cohort, select_cohort
+from autofa.taxonomy import report
 from autofa.taxonomy.groups import (
     add_success_controls,
     classification_facets,
@@ -34,12 +35,25 @@ def _record(task: str, code: str, judge: str, *, evidence: str = "complete") -> 
     }
 
 
-def _results(path: Path, cohort: Cohort, records: list[dict]) -> Path:
+def _results(
+    path: Path,
+    cohort: Cohort,
+    records: list[dict],
+    *,
+    manifest: dict | None = None,
+) -> Path:
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    path.with_name(f"{path.stem}.manifest.json").write_text(json.dumps({
-        "selection": {"cohort_id": cohort.id}, "results": {"sha256": digest},
-    }), encoding="utf-8")
+    path.with_name(f"{path.stem}.manifest.json").write_text(
+        json.dumps(
+            {
+                "selection": {"cohort_id": cohort.id},
+                "results": {"sha256": digest},
+                **(manifest or {}),
+            }
+        ),
+        encoding="utf-8",
+    )
     return path
 
 
@@ -181,6 +195,29 @@ def test_same_model_judge_configurations_are_separate_views(tmp_path, parent) ->
         [results], labels=["Y"],
         judge="Judge (responses)",
     )
+    assert selected.identities() == [("same", 0)]
+
+
+def test_exact_judge_selector_uses_manifest_endpoint(tmp_path, parent) -> None:
+    record = _record("same", "X", "judge")
+    document = {
+        "judge": {
+            "provider": "chat",
+            "base_url": "https://judge.example/v1",
+        },
+    }
+    results = _results(
+        tmp_path / "results.jsonl",
+        parent,
+        [record],
+        manifest=document,
+    )
+    selector = report._judge_configuration(
+        report.apply_classification_manifest(record, document)
+    )
+
+    selected = cohort_from_classifications([results], judge=selector)
+
     assert selected.identities() == [("same", 0)]
 
 

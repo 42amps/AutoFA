@@ -214,6 +214,44 @@ def test_classification_uses_resolved_window_budget(
     assert len(resolved) == 1
 
 
+def test_second_pass_preserves_parent_window_budget(monkeypatch) -> None:
+    args = _judge_args()
+    args._second_pass_parents = {
+        "run:task:0": {
+            "digest_budget": {"target_serialized_characters": 700_000},
+        },
+    }
+    monkeypatch.setattr(
+        "autofa.taxonomy.judge_context.resolve_window_budget",
+        lambda *args: pytest.fail("parent budget must not use current judge metadata"),
+    )
+
+    cli._resolve_window_budget(args, None)
+
+    assert args.max_characters == 700_000
+
+
+def test_second_pass_rejects_judge_that_cannot_fit_parent_evidence(monkeypatch) -> None:
+    args = _judge_args()
+    args._second_pass_parents = {
+        "run:task:0": {
+            "digest_budget": {"target_serialized_characters": 700_000},
+        },
+    }
+    classifier = SimpleNamespace(provider=object())
+    monkeypatch.setattr(
+        "autofa.taxonomy.judge_context.resolve_window_budget",
+        lambda *args: WindowBudget(
+            600_000,
+            "judge endpoint",
+            max_input_tokens=500_000,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="exceeds the current judge capacity"):
+        cli._resolve_window_budget(args, classifier)
+
+
 def test_classification_restores_existing_logging_handlers(tmp_path) -> None:
     root = logging.getLogger("autofa")
     handler = logging.StreamHandler(io.StringIO())
@@ -894,6 +932,41 @@ def test_prefetch_caches_non_prepared_records(tmp_path, monkeypatch) -> None:
     assert prepared["status"] == cached["status"] == "needs_evidence"
     # A cached failure is retried from the source instead of being trusted.
     assert len(calls) == 2
+
+
+def test_nondefault_budget_reads_legacy_flat_cache(tmp_path, monkeypatch) -> None:
+    cache = tmp_path / "cache"
+    args = _judge_args(
+        "--cache",
+        str(cache),
+        "--window-max-chars",
+        "700000",
+    )
+    item = {"problem_id": "task", "run_idx": 0, "reward": 0.0}
+    cached = _cache_entry(
+        args,
+        "prepared",
+        source_sha256=cli._json_sha256({"source": "source-identity", "row": item}),
+        source_identity_sha256="source-identity",
+        evidence_receipt={},
+        incident={"source_provenance": {"reward": 0.0}},
+    )
+    cli._write_cache(cli._cache_path(cache, "run:task:0"), cached)
+    monkeypatch.setattr(
+        cli,
+        "prepare_rollout",
+        lambda *args, **kwargs: pytest.fail("legacy cache should be reused"),
+    )
+
+    prepared = cli._prepare_dataset_item(
+        args,
+        item,
+        "run",
+        object(),
+        "source-identity",
+    )
+
+    assert prepared["max_serialized_characters"] == 700_000
 
 
 @pytest.mark.parametrize(

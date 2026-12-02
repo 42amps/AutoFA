@@ -495,7 +495,6 @@ def test_first_pass_budget_semantics_do_not_inherit_review_semantics() -> None:
 def test_exact_judge_configuration_is_a_stable_selector() -> None:
     first = _result_record(
         "first",
-        digest_budget={"target_serialized_characters": 1_491_000},
         judge={
             "provider": "chat",
             "model": "judge-a",
@@ -537,9 +536,24 @@ def test_exact_judge_configuration_is_a_stable_selector() -> None:
     )
 
     assert [row["rollout_id"] for row in selected] == ["first"]
-    assert selected[0]["judgments"][0]["window_max_characters"] == 1_491_000
+
+
+def test_judge_provenance_includes_window_budget() -> None:
+    row = _result_record(
+        "rollout",
+        digest_budget={"target_serialized_characters": 1_491_000},
+        judge={
+            "provider": "chat",
+            "model": "judge-a",
+            "configuration_sha256": "a" * 64,
+        },
+    )
+    [judgment] = report.aggregate_classification_rows([row])[0]["judgments"]
+    configuration = judgment["judge_configuration"]
+
+    assert judgment["window_max_characters"] == 1_491_000
     assert (
-        report._judge_details(selected[0]["judgments"], {configuration: "Judge A"})[0][
+        report._judge_details([judgment], {configuration: "Judge A"})[0][
             "window_max_characters"
         ]
         == ["1491000"]

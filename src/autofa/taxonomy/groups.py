@@ -20,6 +20,7 @@ from autofa.taxonomy.manifest import manifest_path
 from autofa.taxonomy.record import has_usable_first_pass, read_classifications
 from autofa.taxonomy.report import (
     aggregate_classification_rows,
+    apply_classification_manifest,
     classification_judge_views,
     latest_classification_rows,
     resolve_classification_judge_view,
@@ -65,6 +66,17 @@ def resolve_classification_paths(paths: list[Path]) -> list[Path]:
     return resolved
 
 
+def _classification_rows(paths: list[Path]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for path in paths:
+        document = _read_manifest(path)
+        rows.extend(
+            apply_classification_manifest(row, document)
+            for row in read_classifications(path)
+        )
+    return rows
+
+
 def classification_facets(
     paths: list[Path],
     *,
@@ -72,13 +84,7 @@ def classification_facets(
 ) -> dict[str, Any]:
     """Return filter choices available in taxonomy classification results."""
     paths = resolve_classification_paths(paths)
-    for path in paths:
-        _read_manifest(path)
-    rows = latest_classification_rows([
-        row
-        for path in paths
-        for row in read_classifications(path)
-    ])
+    rows = latest_classification_rows(_classification_rows(paths))
     rows = [
         row
         for row in rows
@@ -123,11 +129,7 @@ def classification_rollout_identities(
         raise ValueError(f"Unknown taxonomy group: {group}")
     if judge and group == "judge-disagreement":
         raise ValueError("Judge disagreement requires the consensus view")
-    rows = latest_classification_rows([
-        row
-        for path in paths
-        for row in read_classifications(path)
-    ])
+    rows = latest_classification_rows(_classification_rows(paths))
     rows = [
         row
         for row in rows

@@ -49,7 +49,7 @@ from autofa.diagnostics import get_diagnostics
 
 from . import report
 from .classifier import PROTOCOL_VERSION, TaxonomyClassifier
-from .manifest import write_manifest
+from .manifest import manifest_path, write_manifest
 from .outcome_evidence import OutcomeSource
 from .pipeline import (
     EVIDENCE_CACHE_VERSION,
@@ -661,9 +661,16 @@ def _taxonomy_parent_records(
     """Return one latest source classification for each selected rollout."""
     rows: list[dict[str, Any]] = []
     for path in paths:
+        document: dict[str, Any] | None = None
+        sibling = manifest_path(path)
+        if sibling.is_file():
+            loaded = json.loads(sibling.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                document = loaded
         for record in read_classifications(path):
             if has_usable_first_pass(record):
-                rows.append({**record, "_results_path": str(path.resolve())})
+                row = {**record, "_results_path": str(path.resolve())}
+                rows.append(report.apply_classification_manifest(row, document))
     views = report.classification_judge_views(
         rows,
         include_review_failed=True,
@@ -1046,10 +1053,57 @@ def _resolve_window_budget(
 ) -> None:
     from .judge_context import resolve_window_budget
 
+    parent_budget = _parent_window_budget(args)
+    if parent_budget is not None:
+        if args.max_characters is not None and args.max_characters != parent_budget:
+            raise ValueError(
+                f"--window-max-chars {args.max_characters} does not match "
+                f"the parent evidence budget {parent_budget}"
+            )
+        if classifier is not None and classifier.provider is not None:
+            supported = resolve_window_budget(None, classifier.provider)
+            if (
+                supported.max_input_tokens is not None
+                and supported.characters < parent_budget
+            ):
+                raise ValueError(
+                    f"parent evidence budget {parent_budget:,} chars exceeds "
+                    f"the current judge capacity {supported.characters:,} chars"
+                )
+        args.max_characters = parent_budget
+        _status(f"window budget {parent_budget:,} chars (parent evidence)")
+        return
     provider = classifier.provider if classifier is not None else None
     budget = resolve_window_budget(args.max_characters, provider)
     args.max_characters = budget.characters
     _status(budget.describe())
+
+
+def _parent_window_budget(args: argparse.Namespace) -> int | None:
+    budgets: set[int] = set()
+    for name in ("_second_pass_parents", "_resume_review_parents"):
+        parents = getattr(args, name, None)
+        if not isinstance(parents, dict):
+            continue
+        for parent in parents.values():
+            if not isinstance(parent, dict):
+                continue
+            budget = parent.get("digest_budget")
+            if not isinstance(budget, dict):
+                continue
+            value = (
+                budget.get("target_serialized_characters")
+                or budget.get("max_serialized_characters")
+            )
+            if type(value) is int and value > 0:
+                budgets.add(value)
+    if len(budgets) > 1:
+        values = ", ".join(f"{value:,}" for value in sorted(budgets))
+        raise ValueError(
+            f"parent classifications use multiple evidence budgets ({values}); "
+            "review each budget separately"
+        )
+    return next(iter(budgets)) if budgets else None
 
 
 def _classifier(
@@ -1377,12 +1431,15 @@ def _cached_evidence(
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Split rollouts into usable cached evidence and the reason each other one is missing."""
     max_characters = _max_characters(args)
-    cache_root = _evidence_cache_root(args.evidence_cache, max_characters)
     reward_filters = parse_reward_filters(args.reward or ["<=0"])
     cached: list[dict[str, Any]] = []
     missing: dict[str, str] = {}
     for rollout_id in rollout_ids:
-        path = _cache_path(cache_root, rollout_id)
+        path = _cache_read_path(
+            args.evidence_cache,
+            max_characters,
+            rollout_id,
+        )
         if not path.is_file():
             missing[rollout_id] = "not in the evidence cache"
             continue
@@ -1462,10 +1519,16 @@ def _classify_results_from_cache(
     ]
     if args.limit > 0:
         rollout_ids = rollout_ids[: args.limit]
-    if not args.dry_run and rollout_ids:
+    if rollout_ids:
         _resolve_window_budget(
             args,
-            classifier if classifier is not None and classifier.second_pass == "llm" else None,
+            (
+                classifier
+                if not args.dry_run
+                and classifier is not None
+                and classifier.second_pass == "llm"
+                else None
+            ),
         )
     cached, missing = _cached_evidence(args, rollout_ids, {})
     for rollout_id, reason in missing.items():
@@ -1695,10 +1758,15 @@ def _prepare_dataset_item(
         if args.evidence_cache
         else None
     )
-    if cache_path is not None and cache_path.is_file():
+    read_path = (
+        _cache_read_path(args.evidence_cache, max_characters, rollout_id)
+        if args.evidence_cache
+        else None
+    )
+    if read_path is not None and read_path.is_file():
         try:
             cached = _load_cache(
-                cache_path,
+                read_path,
                 rollout_id=rollout_id,
                 max_characters=max_characters,
                 source_sha256=source_sha256,
@@ -2004,6 +2072,18 @@ def _evidence_cache_root(root: Path, max_characters: int) -> Path:
     if max_characters == DEFAULT_JUDGEMENT_CHARACTER_BUDGET:
         return root
     return root / f"window-{max_characters}"
+
+
+def _cache_read_path(
+    root: Path,
+    max_characters: int,
+    rollout_id: str,
+) -> Path:
+    """Read namespaced caches first, with compatibility for the legacy flat layout."""
+    current = _cache_path(_evidence_cache_root(root, max_characters), rollout_id)
+    if current.is_file() or max_characters == DEFAULT_JUDGEMENT_CHARACTER_BUDGET:
+        return current
+    return _cache_path(root, rollout_id)
 
 
 def _cache_path(root: Path, rollout_id: str) -> Path:
