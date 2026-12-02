@@ -12,7 +12,7 @@ from .rubric import DetectorRubric
 DETECTOR_POLICY = """\
 Judge only whether the requested rubric behavior or mechanism is visibly present in the
 recorded evidence. Do not decide whether it caused the rollout outcome or was the primary
-failure; apply every condition the rubric states. A mechanism may be observed in a successful
+failure; apply every criterion the rubric states. A mechanism may be observed in a successful
 rollout, in a failed rollout, or alongside other mechanisms.
 
 Use observed only with affirmative evidence and at least one valid citation. Use not_observed
@@ -29,7 +29,7 @@ Return the best final verdict, revising the first pass when it overclaims, misse
 evidence, or mistakes missing evidence for absence. Do not favor the first-pass answer merely
 because it is present. An observed verdict still requires affirmative citations from the
 original evidence. Use not_observed only when coverage is sufficient to assess every required
-rubric condition; otherwise use insufficient_evidence.
+rubric criterion; otherwise use insufficient_evidence.
 """
 
 DETECTOR_WINDOW_POLICY = """\
@@ -40,23 +40,27 @@ insufficient_evidence merely because relevant events may be in another window. R
 evidence that is actually missing, unavailable, or truncated in the retained record.
 """
 
-UNCONDITIONED_WINDOW_POLICY = """\
+VERDICT_WINDOW_POLICY = """\
 Return observed when this window contains affirmative evidence for the rubric. Return
 not_observed when it contains none; AutoFA aggregates the window verdicts at rollout level.
 """
 
-CONDITIONED_WINDOW_POLICY = """\
-Return candidate-specific condition witnesses from this window, including partial candidates.
-Do not require every condition to appear in one window and do not derive a rollout verdict;
+CRITERIA_WINDOW_POLICY = """\
+Return candidate-specific criterion witnesses from this window, including partial candidates.
+Do not require every criterion to appear in one window and do not derive a rollout verdict;
 AutoFA reconciles source-linked candidates across windows.
 """
 
 DETECTOR_RECONCILIATION_POLICY = (
     "Reconcile window candidates at rollout level. "
     "Combine assessments only when they describe the same concrete gap. "
-    "Resolve later repairs and contradictions, and evaluate terminal conditions "
+    "Resolve later repairs and contradictions, and evaluate terminal criteria "
     "against the final state. Every consolidated candidate must list the exact "
-    "source_candidate_ids it combines. Return consolidated candidates, not a verdict."
+    "source_candidate_ids it combines and preserve the most specific subtype supported "
+    "by those candidates. For a supported criterion, copy at least "
+    "one citation exactly from that criterion in a linked window candidate; these "
+    "linked citations are valid even when absent from citation_reference_guide. "
+    "Return consolidated candidates, not a verdict."
 )
 
 CITATION_REFERENCE_GUIDE_INSTRUCTIONS = (
@@ -103,16 +107,19 @@ CANDIDATE_SCHEMA: dict[str, Any] = {
     "candidates": [
         {
             "candidate_id": "Window-local stable identifier such as candidate-1.",
-            "gap": "One concrete unmet obligation or target behavior.",
+            "gap": "One concrete unmet requirement or target behavior.",
+            "subtype_id": (
+                "Exact ID from detector.subtypes for a qualifying candidate; otherwise null."
+            ),
             "source_candidate_ids": (
                 "For rollout reconciliation, nonempty exact IDs from "
                 "window_candidates.source_candidate_id; otherwise an empty list."
             ),
-            "conditions": [
+            "criteria": [
                 {
-                    "condition_id": "Exact ID from detector.conditions.",
+                    "criterion_id": "Exact ID from detector.criteria.",
                     "status": "supported|refuted|unknown",
-                    "rationale": "Assessment of this condition for this same candidate.",
+                    "rationale": "Assessment of this criterion for this same candidate.",
                     "citations": [CITATION_SCHEMA],
                 }
             ],
@@ -133,7 +140,7 @@ AGENTIC_DETECTOR_INSTRUCTIONS = (
 def judge_instructions(
     *,
     windowed: bool = False,
-    conditioned: bool = False,
+    has_criteria: bool = False,
     review: bool = False,
     reconciliation: bool = False,
 ) -> str:
@@ -143,7 +150,7 @@ def judge_instructions(
     window_policy = (
         "\n\n"
         + DETECTOR_WINDOW_POLICY
-        + (CONDITIONED_WINDOW_POLICY if conditioned else UNCONDITIONED_WINDOW_POLICY)
+        + (CRITERIA_WINDOW_POLICY if has_criteria else VERDICT_WINDOW_POLICY)
         if windowed
         else ""
     )
@@ -152,15 +159,18 @@ def judge_instructions(
     return f"{DETECTOR_POLICY}{window_policy}"
 
 
-def detector_questions(*, conditioned: bool) -> dict[str, dict[str, Any]]:
+def detector_questions(*, has_criteria: bool) -> dict[str, dict[str, Any]]:
     """Build the structured question contract for one HTTP detector pass."""
-    if conditioned:
+    if has_criteria:
         return {
             "candidate_evidence": {
                 "type": "structured",
                 "instructions": (
                     "Identify concrete candidate gaps or behaviors. Assess every declared "
-                    "condition for each candidate separately. Do not combine unrelated gaps. "
+                    "criterion for each candidate separately. Do not combine unrelated gaps. "
+                "When detector.subtypes are declared, assign the single most specific subtype "
+                "supported by explicit evidence to every qualifying candidate; use null rather "
+                "than infer an unstated subtype for a rejected or unresolved candidate. "
                     "Use supported or refuted only with candidate-specific citations; otherwise "
                     "use unknown. Do not submit a verdict because AutoFA derives it."
                 ),
@@ -205,13 +215,22 @@ def agentic_detector_prompt(rubric: DetectorRubric, *, review: bool = False) -> 
         if rubric.evidence_scope == "with_outcome"
         else "External evaluator outcome evidence is intentionally unavailable."
     )
-    condition_text = (
-        "\n\nRequired conditions:\n"
+    criteria_text = (
+        "\n\nRequired criteria:\n"
         + "\n".join(
-            f"- {condition.id}: {condition.description}"
-            for condition in rubric.conditions
+            f"- {criterion.id}: {criterion.description}"
+            for criterion in rubric.criteria
         )
-        if rubric.conditions
+        if rubric.criteria
+        else ""
+    )
+    subtype_text = (
+        "\n\nCandidate subtypes (choose one most-specific ID per qualifying candidate; "
+        "omit it for rejected or unresolved candidates):\n"
+        + "\n".join(
+            f"- {subtype.id}: {subtype.description}" for subtype in rubric.subtypes
+        )
+        if rubric.subtypes
         else ""
     )
     opening = (
@@ -224,6 +243,6 @@ def agentic_detector_prompt(rubric: DetectorRubric, *, review: bool = False) -> 
     return (
         f"Detector {rubric.code}: {detector_label}\n\n"
         f"Evidence scope: {rubric.evidence_scope}. {scope_text}\n\n"
-        f"Rubric:\n{rubric.body}{condition_text}\n\n"
+        f"Rubric:\n{rubric.body}{criteria_text}{subtype_text}\n\n"
         f"{opening}"
     )

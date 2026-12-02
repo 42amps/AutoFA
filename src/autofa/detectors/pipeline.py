@@ -10,6 +10,7 @@ from typing import Any
 
 from autofa.taxonomy.classifier import incident_identity
 from autofa.taxonomy.pipeline import evidence_quality_report
+from autofa.taxonomy.trace_windows import TraceWindowingError
 
 from .agentic import AgenticDetector
 from .detector import Detector, DetectorReviewError
@@ -62,7 +63,7 @@ def detect_prepared(
             "error": prepared.get("error") or "prepared evidence is unavailable",
         }
     try:
-        scoped = detector_evidence_view(detector, prepared)
+        source_incident, scoped = _resolve_evidence_view(detector, prepared)
         incident_id, incident_sha256 = incident_identity(scoped.incident)
     except Exception as exc:  # noqa: BLE001 - one invalid evidence view must not abort the batch
         return {
@@ -84,14 +85,14 @@ def detect_prepared(
         started = time.perf_counter()
         row["judge_attempted"] = True
         max_characters = prepared.get("max_serialized_characters")
-        result = detector.detect(
-            incident,
-            windows=prepared.get("windows") or [],
-            artifact_source=prepared.get("artifact_source"),
-            max_serialized_characters=(
+        detect_kwargs = {
+            "windows": prepared.get("windows") or [],
+            "artifact_source": prepared.get("artifact_source"),
+            "max_serialized_characters": (
                 max_characters if type(max_characters) is int else None
             ),
-        )
+        }
+        result = detector.detect(source_incident, **detect_kwargs)
         row["analysis"] = result.to_dict()
         row["detection_latency_ms"] = round((time.perf_counter() - started) * 1000)
     except Exception as exc:  # noqa: BLE001 - one detector must not abort the batch
@@ -122,21 +123,46 @@ def detector_incident(
     return prepared.get("incident")
 
 
+def _resolve_evidence_view(
+    detector: Detector | AgenticDetector,
+    prepared: dict[str, Any],
+) -> tuple[dict[str, Any], DetectorEvidenceView]:
+    incident = detector_incident(detector, prepared)
+    if not isinstance(incident, dict):
+        raise ValueError("prepared detector incident is unavailable")
+    max_characters = prepared.get("max_serialized_characters")
+    try:
+        return incident, project_detector_evidence(
+            incident,
+            prepared.get("windows") or [],
+            prepared.get("artifact_source"),
+            scope=detector.rubric.evidence_scope,
+            max_serialized_characters=(
+                max_characters if type(max_characters) is int else None
+            ),
+        )
+    except TraceWindowingError:
+        fallback = prepared.get("incident")
+        if (
+            detector.rubric.evidence_scope != "trace_only"
+            or not isinstance(fallback, dict)
+            or fallback is incident
+        ):
+            raise
+        return fallback, project_detector_evidence(
+            fallback,
+            prepared.get("windows") or [],
+            prepared.get("artifact_source"),
+            scope="trace_only",
+            max_serialized_characters=(
+                max_characters if type(max_characters) is int else None
+            ),
+        )
+
+
 def detector_evidence_view(
     detector: Detector | AgenticDetector,
     prepared: dict[str, Any],
 ) -> DetectorEvidenceView:
     """Return exactly the scope-projected evidence this detector will judge."""
-    incident = detector_incident(detector, prepared)
-    if not isinstance(incident, dict):
-        raise ValueError("prepared detector incident is unavailable")
-    max_characters = prepared.get("max_serialized_characters")
-    return project_detector_evidence(
-        incident,
-        prepared.get("windows") or [],
-        prepared.get("artifact_source"),
-        scope=detector.rubric.evidence_scope,
-        max_serialized_characters=(
-            max_characters if type(max_characters) is int else None
-        ),
-    )
+    return _resolve_evidence_view(detector, prepared)[1]

@@ -23,8 +23,9 @@ __all__ = [
     "RUBRIC_PROTOCOL",
     "DetectorRubric",
     "EvidenceScope",
-    "RubricCondition",
+    "RubricCriterion",
     "RubricError",
+    "RubricSubtype",
     "bundled_rubrics",
 ]
 
@@ -32,9 +33,10 @@ BUNDLED_RUBRICS_DIR = Path(__file__).with_name("rubrics")
 RUBRIC_PROTOCOL = "autofa.detector-rubric.v1"
 _EVIDENCE_SCOPES = frozenset({"trace_only", "with_outcome"})
 _FRONTMATTER_KEYS = frozenset(
-    {"id", "code", "version", "leaf", "evidence_scope", "conditions"}
+    {"id", "code", "version", "leaf", "evidence_scope", "criteria", "subtypes"}
 )
-_CONDITION_KEYS = frozenset({"id", "description"})
+_CRITERION_KEYS = frozenset({"id", "description"})
+_SUBTYPE_KEYS = frozenset({"id", "description"})
 
 
 class RubricError(ValueError):
@@ -77,22 +79,42 @@ def _nonblank_string(value: object, location: str) -> str:
 
 
 @dataclass(frozen=True)
-class RubricCondition:
-    """One ordered condition that a detector must assess."""
+class RubricCriterion:
+    """One ordered criterion that a detector must assess."""
 
     id: str
     description: str
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "id", _nonblank_string(self.id, "condition id"))
+        object.__setattr__(self, "id", _nonblank_string(self.id, "criterion id"))
         object.__setattr__(
             self,
             "description",
-            _nonblank_string(self.description, f"condition {self.id!r} description"),
+            _nonblank_string(self.description, f"criterion {self.id!r} description"),
         )
 
     def to_dict(self) -> dict[str, str]:
-        """Return the condition's canonical JSON-compatible representation."""
+        """Return the criterion's canonical JSON-compatible representation."""
+        return {"id": self.id, "description": self.description}
+
+
+@dataclass(frozen=True)
+class RubricSubtype:
+    """One standardized subtype that may describe a qualifying candidate."""
+
+    id: str
+    description: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", _nonblank_string(self.id, "subtype id"))
+        object.__setattr__(
+            self,
+            "description",
+            _nonblank_string(self.description, f"subtype {self.id!r} description"),
+        )
+
+    def to_dict(self) -> dict[str, str]:
+        """Return the subtype's canonical JSON-compatible representation."""
         return {"id": self.id, "description": self.description}
 
 
@@ -105,7 +127,8 @@ class DetectorRubric:
     body: str
     rubric_code: str | None = None
     evidence_scope: EvidenceScope = "trace_only"
-    conditions: tuple[RubricCondition, ...] = ()
+    criteria: tuple[RubricCriterion, ...] = ()
+    subtypes: tuple[RubricSubtype, ...] = ()
     taxonomy_sha256: str | None = None
     leaf_id: str | None = None
     leaf_code: str | None = None
@@ -120,13 +143,22 @@ class DetectorRubric:
         object.__setattr__(self, "body", _nonblank_string(self.body, "rubric body"))
         if self.evidence_scope not in _EVIDENCE_SCOPES:
             raise RubricError("rubric evidence_scope must be 'trace_only' or 'with_outcome'")
-        if not isinstance(self.conditions, tuple) or not all(
-            isinstance(condition, RubricCondition) for condition in self.conditions
+        if not isinstance(self.criteria, tuple) or not all(
+            isinstance(criterion, RubricCriterion) for criterion in self.criteria
         ):
-            raise RubricError("rubric conditions must be a tuple of RubricCondition objects")
-        condition_ids = [condition.id for condition in self.conditions]
-        if len(set(condition_ids)) != len(condition_ids):
-            raise RubricError("rubric condition ids must be unique")
+            raise RubricError("rubric criteria must be a tuple of RubricCriterion objects")
+        criterion_ids = [criterion.id for criterion in self.criteria]
+        if len(set(criterion_ids)) != len(criterion_ids):
+            raise RubricError("rubric criterion ids must be unique")
+        if not isinstance(self.subtypes, tuple) or not all(
+            isinstance(subtype, RubricSubtype) for subtype in self.subtypes
+        ):
+            raise RubricError("rubric subtypes must be a tuple of RubricSubtype objects")
+        subtype_ids = [subtype.id for subtype in self.subtypes]
+        if len(set(subtype_ids)) != len(subtype_ids):
+            raise RubricError("rubric subtype ids must be unique")
+        if self.subtypes and not self.criteria:
+            raise RubricError("rubric subtypes require criteria-based candidate assessment")
 
         for name in (
             "rubric_code",
@@ -181,7 +213,8 @@ class DetectorRubric:
             "version": self.version,
             "body": self.body,
             "evidence_scope": self.evidence_scope,
-            "conditions": [condition.to_dict() for condition in self.conditions],
+            "criteria": [criterion.to_dict() for criterion in self.criteria],
+            "subtypes": [subtype.to_dict() for subtype in self.subtypes],
             "taxonomy_sha256": self.taxonomy_sha256,
             "leaf": leaf,
         }
@@ -248,7 +281,8 @@ class DetectorRubric:
         evidence_scope = metadata.get("evidence_scope", "trace_only")
         if not isinstance(evidence_scope, str) or evidence_scope not in _EVIDENCE_SCOPES:
             raise RubricError("rubric evidence_scope must be 'trace_only' or 'with_outcome'")
-        conditions = _parse_conditions(metadata.get("conditions", []))
+        criteria = _parse_criteria(metadata.get("criteria", []))
+        subtypes = _parse_subtypes(metadata.get("subtypes", []))
 
         frontmatter_leaf = metadata.get("leaf")
         if "leaf" in metadata:
@@ -266,7 +300,8 @@ class DetectorRubric:
             body=body,
             rubric_code=rubric_code,
             evidence_scope=cast(EvidenceScope, evidence_scope),
-            conditions=conditions,
+            criteria=criteria,
+            subtypes=subtypes,
             taxonomy_sha256=taxonomy_sha256,
             leaf_id=bound_leaf.id if bound_leaf is not None else frontmatter_leaf,
             leaf_code=bound_leaf.code if bound_leaf is not None else None,
@@ -358,28 +393,52 @@ def _split_markdown(text: str, source: Path) -> tuple[dict[Any, Any], str]:
     return metadata, _nonblank_string("\n".join(lines[closing + 1 :]), "rubric body")
 
 
-def _parse_conditions(value: object) -> tuple[RubricCondition, ...]:
+def _parse_criteria(value: object) -> tuple[RubricCriterion, ...]:
     if not isinstance(value, list):
-        raise RubricError("rubric conditions must be a list of objects")
-    conditions: list[RubricCondition] = []
+        raise RubricError("rubric criteria must be a list of objects")
+    criteria: list[RubricCriterion] = []
     for index, item in enumerate(value):
         if not isinstance(item, dict):
-            raise RubricError(f"rubric conditions[{index}] must be an object")
-        if set(item) != _CONDITION_KEYS:
-            raise RubricError(f"rubric conditions[{index}] must contain exactly id and description")
-        conditions.append(
-            RubricCondition(
-                id=_nonblank_string(item["id"], f"rubric conditions[{index}].id"),
+            raise RubricError(f"rubric criteria[{index}] must be an object")
+        if set(item) != _CRITERION_KEYS:
+            raise RubricError(f"rubric criteria[{index}] must contain exactly id and description")
+        criteria.append(
+            RubricCriterion(
+                id=_nonblank_string(item["id"], f"rubric criteria[{index}].id"),
                 description=_nonblank_string(
                     item["description"],
-                    f"rubric conditions[{index}].description",
+                    f"rubric criteria[{index}].description",
                 ),
             )
         )
-    ids = [condition.id for condition in conditions]
+    ids = [criterion.id for criterion in criteria]
     if len(set(ids)) != len(ids):
-        raise RubricError("rubric condition ids must be unique")
-    return tuple(conditions)
+        raise RubricError("rubric criterion ids must be unique")
+    return tuple(criteria)
+
+
+def _parse_subtypes(value: object) -> tuple[RubricSubtype, ...]:
+    if not isinstance(value, list):
+        raise RubricError("rubric subtypes must be a list of objects")
+    subtypes: list[RubricSubtype] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise RubricError(f"rubric subtypes[{index}] must be an object")
+        if set(item) != _SUBTYPE_KEYS:
+            raise RubricError(f"rubric subtypes[{index}] must contain exactly id and description")
+        subtypes.append(
+            RubricSubtype(
+                id=_nonblank_string(item["id"], f"rubric subtypes[{index}].id"),
+                description=_nonblank_string(
+                    item["description"],
+                    f"rubric subtypes[{index}].description",
+                ),
+            )
+        )
+    ids = [subtype.id for subtype in subtypes]
+    if len(set(ids)) != len(ids):
+        raise RubricError("rubric subtype ids must be unique")
+    return tuple(subtypes)
 
 
 def _bind_leaf(

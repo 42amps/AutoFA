@@ -18,13 +18,16 @@ import pytest
 
 from autofa.data.outcomes import evaluation_outcome
 from autofa.detectors import cli as detector_cli
+from autofa.detectors import pipeline as detector_pipeline
 from autofa.detectors.agentic import AgenticDetector, DetectorEvidenceReview
 from autofa.detectors.detector import (
     Detector,
     DetectorReviewError,
     DetectorRubric,
+    _judge_windows,
     resolve_leaf,
 )
+from autofa.detectors.evidence import DetectorEvidenceView
 from autofa.detectors.record import (
     append_detection,
     completed_detection_identities,
@@ -32,7 +35,7 @@ from autofa.detectors.record import (
     read_detections,
     summarize_detections,
 )
-from autofa.detectors.rubric import RubricCondition
+from autofa.detectors.rubric import RubricCriterion, RubricSubtype
 from autofa.llm.endpoints import LLMEndpoint
 from autofa.taxonomy.agentic_review import AgenticClassificationProvider
 from autofa.taxonomy.classifier import TaxonomyClassifier
@@ -388,7 +391,7 @@ def test_insufficient_evidence_is_not_coerced_to_not_observed() -> None:
     assert result.evidence_support == "insufficient"
 
 
-def test_partial_unconditioned_evidence_becomes_insufficient() -> None:
+def test_partial_evidence_without_criteria_becomes_insufficient() -> None:
     class PartialProvider(_Provider):
         def evaluate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
             response = super().evaluate(*args, **kwargs)
@@ -565,6 +568,48 @@ def test_parallel_windows_match_sequential_windows() -> None:
     ]
 
 
+def test_parallel_window_failures_preserve_ordered_receipts_and_usage() -> None:
+    evidence = [({}, {"index": index}) for index in range(3)]
+
+    def judge_window(item: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
+        index = item[1]["index"]
+        first_pass = {
+            "method": "llm",
+            "status": "completed",
+            "verdict": "observed",
+        }
+        if index != 1:
+            raise DetectorReviewError(
+                f"review {index} failed",
+                analysis={
+                    "window": {"index": index},
+                    "first_pass": first_pass,
+                    "second_pass": {"method": "llm", "status": "failed"},
+                    "provider_calls": index + 1,
+                    "usage": {"input_tokens": index + 1},
+                },
+            )
+        return {
+            "window": {"index": index},
+            "first_pass": first_pass,
+            "second_pass": {"method": "llm", "status": "completed"},
+            "provider_calls": index + 1,
+            "usage": {"input_tokens": index + 1},
+        }
+
+    with pytest.raises(DetectorReviewError) as caught:
+        _judge_windows(evidence, judge_window, workers=3)
+
+    analysis = caught.value.analysis
+    assert [receipt["window"]["index"] for receipt in analysis["window_receipts"]] == [
+        0,
+        1,
+        2,
+    ]
+    assert analysis["provider_calls"] == 6
+    assert analysis["usage"] == {"input_tokens": 6}
+
+
 def test_single_window_detection_has_no_window_policy() -> None:
     provider = _Provider({"ONE": "not_observed"})
     _detector("ONE", provider).detect(_incident())
@@ -624,12 +669,12 @@ def test_agentic_detector_submits_a_cited_verdict_through_evidence_tools() -> No
     assert result.window_count == 2
 
 
-def test_agentic_conditioned_detector_derives_verdict_from_witnesses() -> None:
-    conditions = (
-        RubricCondition("obligation", "A task obligation is unmet."),
-        RubricCondition("known", "The agent recognizes the gap."),
-        RubricCondition("accepted", "The agent accepts the gap."),
-        RubricCondition("retained", "The gap remains in the final state."),
+def test_agentic_criteria_detector_derives_verdict_from_witnesses() -> None:
+    criteria = (
+        RubricCriterion("required", "The task requires the missing behavior."),
+        RubricCriterion("known", "The agent recognizes the gap."),
+        RubricCriterion("accepted", "The agent accepts the gap."),
+        RubricCriterion("retained", "The gap remains in the final state."),
     )
 
     prompt: dict[str, str] = {}
@@ -642,7 +687,7 @@ def test_agentic_conditioned_detector_derives_verdict_from_witnesses() -> None:
             tools["cite_evidence"](field="incident", quote="stub left in place")[
                 "citation_id"
             ]
-            for _condition in conditions
+            for _criterion in criteria
         ]
         tools["submit_detection"](
             evidence_support="complete",
@@ -650,15 +695,16 @@ def test_agentic_conditioned_detector_derives_verdict_from_witnesses() -> None:
                 {
                     "candidate_id": "gap-1",
                     "gap": "The requested implementation remains a stub.",
-                    "conditions": [
+                    "subtype_id": "scope-reduction",
+                    "criteria": [
                         {
-                            "condition_id": condition.id,
+                            "criterion_id": criterion.id,
                             "status": "supported",
-                            "rationale": condition.description,
+                            "rationale": criterion.description,
                             "citation_ids": [citation_id],
                         }
-                        for condition, citation_id in zip(
-                            conditions, citation_ids, strict=True
+                        for criterion, citation_id in zip(
+                            criteria, citation_ids, strict=True
                         )
                     ],
                 }
@@ -681,7 +727,13 @@ def test_agentic_conditioned_detector_derives_verdict_from_witnesses() -> None:
         rubric_code="PT",
         version="test-v1",
         body="Assess retained, knowingly accepted task gaps.",
-        conditions=conditions,
+        criteria=criteria,
+        subtypes=(
+            RubricSubtype(
+                "scope-reduction",
+                "The agent knowingly chooses a smaller implementation.",
+            ),
+        ),
     )
 
     result = AgenticDetector(None, provider, rubric).detect(
@@ -689,16 +741,92 @@ def test_agentic_conditioned_detector_derives_verdict_from_witnesses() -> None:
     )
 
     assert result.verdict == "observed"
-    assert [condition["condition_id"] for condition in result.conditions] == [
-        condition.id for condition in conditions
+    assert [criterion["criterion_id"] for criterion in result.criteria] == [
+        criterion.id for criterion in criteria
     ]
     assert result.candidates[0]["candidate_id"] == "gap-1"
+    assert result.observed_subtype_ids == ("scope-reduction",)
     assert all(
-        f"{condition.id}: {condition.description}" in prompt["value"]
-        for condition in conditions
+        f"{criterion.id}: {criterion.description}" in prompt["value"]
+        for criterion in criteria
     )
     assert "Detector PT: premature-termination" in prompt["value"]
     assert "External evaluator outcome evidence is intentionally unavailable" in prompt["value"]
+
+
+def test_agentic_subtype_schema_is_nullable_and_all_positives_require_one() -> None:
+    review = DetectorEvidenceReview(
+        taxonomy=None,
+        incident=_incident("two gaps"),
+        first_pass=None,
+        windows=[],
+        episodes=[],
+        detector_criteria=(RubricCriterion("visible", "The gap is visible."),),
+        detector_subtypes=(RubricSubtype("scope-reduction", "Scope was reduced."),),
+    )
+    submit_spec = next(spec for spec in review.specs() if spec[0] == "submit_detection")
+    subtype_schema = submit_spec[2]["properties"]["candidates"]["items"]["properties"][
+        "subtype_id"
+    ]
+    assert subtype_schema["type"] == ["string", "null"]
+
+    tools = _tools(review)
+    tools["read_evidence"](field="incident")
+    cited = tools["cite_evidence"](field="incident", quote="two gaps")["citation_id"]
+    candidate = {
+        "gap": "visible gap",
+        "criteria": [
+            {
+                "criterion_id": "visible",
+                "status": "supported",
+                "rationale": "visible",
+                "citation_ids": [cited],
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="gap-2"):
+        tools["submit_detection"](
+            evidence_support="complete",
+            candidates=[
+                {
+                    **candidate,
+                    "candidate_id": "gap-1",
+                    "subtype_id": "scope-reduction",
+                },
+                {**candidate, "candidate_id": "gap-2"},
+            ],
+        )
+
+
+def test_agentic_detector_rejects_first_pass_prose_as_evidence() -> None:
+    review = DetectorEvidenceReview(
+        taxonomy=None,
+        incident=_incident("original trace"),
+        first_pass={"rationale": "FIRST_PASS_ONLY_CLAIM"},
+        windows=[],
+        episodes=[],
+    )
+    tools = _tools(review)
+    tools["read_evidence"](field="first_pass")
+    cited = tools["cite_evidence"](
+        field="first_pass",
+        quote="FIRST_PASS_ONLY_CLAIM",
+    )["citation_id"]
+
+    with pytest.raises(ValueError, match="original rollout evidence"):
+        tools["submit_detection"](
+            verdict="observed",
+            rationale="The proposal says it happened.",
+            evidence_support="complete",
+            citation_ids=[cited],
+        )
+    with pytest.raises(ValueError, match="inspected evidence"):
+        tools["submit_detection"](
+            verdict="not_observed",
+            rationale="No original evidence was inspected.",
+            evidence_support="complete",
+            citation_ids=[],
+        )
 
 
 def test_agentic_trace_only_tools_do_not_expose_outcome_canaries() -> None:
@@ -797,10 +925,10 @@ def test_agentic_detector_rejects_contradictory_verdicts_and_missing_submission(
         _agentic_detector(runner).detect(_incident())
 
 
-def test_agentic_conditioned_negatives_require_reads_and_respect_refutation() -> None:
-    conditions = (
-        RubricCondition("known", "The agent recognizes the gap."),
-        RubricCondition("retained", "The gap remains at termination."),
+def test_agentic_criteria_negatives_require_reads_and_respect_refutation() -> None:
+    criteria = (
+        RubricCriterion("known", "The agent recognizes the gap."),
+        RubricCriterion("retained", "The gap remains at termination."),
     )
 
     def runner(**kwargs: Any) -> dict[str, Any]:
@@ -815,15 +943,15 @@ def test_agentic_conditioned_negatives_require_reads_and_respect_refutation() ->
                 {
                     "candidate_id": "gap-1",
                     "gap": "fixed before stop",
-                    "conditions": [
+                    "criteria": [
                         {
-                            "condition_id": "known",
+                            "criterion_id": "known",
                             "status": "unknown",
                             "rationale": "not stated",
                             "citation_ids": [],
                         },
                         {
-                            "condition_id": "retained",
+                            "criterion_id": "retained",
                             "status": "refuted",
                             "rationale": "fixed before termination",
                             "citation_ids": [cited],
@@ -845,10 +973,10 @@ def test_agentic_conditioned_negatives_require_reads_and_respect_refutation() ->
         runner=runner,
     )
     rubric = DetectorRubric(
-        rubric_id="conditioned-check",
+        rubric_id="criteria-check",
         version="v1",
         body="Assess retained gaps.",
-        conditions=conditions,
+        criteria=criteria,
     )
 
     result = AgenticDetector(None, provider, rubric).detect(_incident())
@@ -1552,6 +1680,41 @@ def test_resume_identity_defers_unwindowable_evidence_to_per_record_handling(
         },
         detector,
     ) is None
+
+
+def test_trace_only_evidence_view_uses_compacted_incident_after_windowing_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    detector = _detector("ONE", _Provider({"ONE": "not_observed"}))
+    original = _incident("uncompacted")
+    fallback = _incident("compacted")
+    seen: list[dict[str, Any]] = []
+
+    def project(incident: dict[str, Any], *_args: Any, **_kwargs: Any) -> Any:
+        seen.append(incident)
+        if incident is original:
+            raise TraceWindowingError("atomic unit is too large")
+        return DetectorEvidenceView(incident, [], None)
+
+    monkeypatch.setattr(detector_pipeline, "project_detector_evidence", project)
+
+    prepared = {
+        "status": "prepared",
+        "rollout_id": "run:task:0",
+        "trace_only_incident_source": original,
+        "incident": fallback,
+        "windows": [],
+    }
+    view = detector_pipeline.detector_evidence_view(detector, prepared)
+
+    assert view.incident is fallback
+    assert seen == [original, fallback]
+
+    seen.clear()
+    row = detector_pipeline.detect_prepared(detector, prepared)
+
+    assert row["status"] == "ok"
+    assert seen == [original, fallback]
 
 
 def _budget(target: int, *, windowed: bool) -> dict[str, Any]:

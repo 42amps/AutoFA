@@ -34,13 +34,13 @@ from .judge_guidance import (
     ANSWER_CORRECTION_INSTRUCTIONS,
     CANDIDATE_SCHEMA,
     CITATION_REFERENCE_GUIDE_INSTRUCTIONS,
-    CONDITIONED_WINDOW_POLICY,
+    CRITERIA_WINDOW_POLICY,
     DETECTOR_POLICY,
     DETECTOR_RECONCILIATION_POLICY,
     DETECTOR_REVIEW_POLICY,
     DETECTOR_WINDOW_POLICY,
     OBSERVATION_SCHEMA,
-    UNCONDITIONED_WINDOW_POLICY,
+    VERDICT_WINDOW_POLICY,
     detector_questions,
     judge_instructions,
 )
@@ -49,7 +49,7 @@ from .rubric import DetectorRubric
 DetectionVerdict = Literal["observed", "not_observed", "insufficient_evidence"]
 _VERDICTS = ("observed", "not_observed", "insufficient_evidence")
 _EVIDENCE_SUPPORT = ("complete", "partial", "insufficient")
-_CONDITION_STATUSES = ("supported", "refuted", "unknown")
+_CRITERION_STATUSES = ("supported", "refuted", "unknown")
 
 
 class DetectorReviewError(RuntimeError):
@@ -95,8 +95,9 @@ class DetectionResult:
     window_count: int
     window_receipts: tuple[dict[str, Any], ...]
     asset_evidence: tuple[dict[str, Any], ...]
-    conditions: tuple[dict[str, Any], ...] = ()
+    criteria: tuple[dict[str, Any], ...] = ()
     candidates: tuple[dict[str, Any], ...] = ()
+    observed_subtype_ids: tuple[str, ...] = ()
     reconciliation: dict[str, Any] | None = None
     review_status: str = "screened_only"
 
@@ -136,37 +137,53 @@ def check_observation(verdict: object, support: object, citations: list[Any]) ->
         raise ProviderError("not_observed requires complete evidence support")
 
 
-def derive_condition_verdict(
+def derive_criteria_verdict(
     candidates: list[dict[str, Any]],
     support: str,
 ) -> tuple[DetectionVerdict, dict[str, Any] | None]:
-    """Derive a conditioned verdict from validated per-candidate condition statuses."""
-    selected = next(
-        (
-            candidate
-            for candidate in candidates
-            if all(
-                condition["status"] == "supported"
-                for condition in candidate["conditions"]
-            )
-        ),
-        None,
-    )
+    """Derive a verdict from validated per-candidate criterion statuses."""
+    selected = next(iter(_qualifying_candidates(candidates)), None)
     if selected is not None:
         return "observed", selected
     if support != "complete" or any(
         not any(
-            condition["status"] == "refuted"
-            for condition in candidate["conditions"]
+            criterion["status"] == "refuted"
+            for criterion in candidate["criteria"]
         )
         and any(
-            condition["status"] == "unknown"
-            for condition in candidate["conditions"]
+            criterion["status"] == "unknown"
+            for criterion in candidate["criteria"]
         )
         for candidate in candidates
     ):
         return "insufficient_evidence", None
     return "not_observed", None
+
+
+def _qualifying_candidates(
+    candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return candidates whose nonempty criterion set is fully supported."""
+    return [
+        candidate
+        for candidate in candidates
+        if candidate.get("criteria")
+        and all(
+            criterion["status"] == "supported"
+            for criterion in candidate["criteria"]
+        )
+    ]
+
+
+def observed_candidate_subtypes(candidates: list[dict[str, Any]]) -> tuple[str, ...]:
+    """Return stable subtype IDs from candidates satisfying every criterion."""
+    return tuple(
+        dict.fromkeys(
+            str(candidate["subtype_id"])
+            for candidate in _qualifying_candidates(candidates)
+            if candidate.get("subtype_id")
+        )
+    )
 
 
 def _citation_reference_guide(evidence: Any) -> dict[str, Any]:
@@ -194,60 +211,117 @@ def _judge_windows(
     workers: int,
 ) -> list[dict[str, Any]]:
     """Judge windows in order and retain completed receipts when review fails."""
-    receipts: list[dict[str, Any]] = []
+    outcomes: list[dict[str, Any] | Exception | None] = [None] * len(evidence)
     if workers == 1:
-        for item in evidence:
+        for index, item in enumerate(evidence):
             try:
-                receipts.append(judge_window(item))
+                outcomes[index] = judge_window(item)
             except DetectorReviewError as exc:
-                _retain_failed_window_receipts(exc, receipts)
+                outcomes[index] = exc
+                _retain_failed_window_receipts(exc, outcomes)
                 raise
-        return receipts
+            except Exception as exc:
+                outcomes[index] = exc
+                if not any(
+                    isinstance(outcome, (dict, DetectorReviewError))
+                    for outcome in outcomes
+                ):
+                    raise
+                error = DetectorReviewError(
+                    f"detector window failed: {exc}",
+                    analysis={},
+                )
+                _retain_failed_window_receipts(error, outcomes)
+                raise error from exc
+        return [outcome for outcome in outcomes if isinstance(outcome, dict)]
 
     first_error: DetectorReviewError | None = None
+    first_exception: Exception | None = None
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(copy_context().run, judge_window, item) for item in evidence]
-        for future in futures:
+        for index, future in enumerate(futures):
             try:
-                receipts.append(future.result())
+                outcomes[index] = future.result()
             except DetectorReviewError as exc:
+                outcomes[index] = exc
                 first_error = first_error or exc
+            except Exception as exc:
+                outcomes[index] = exc
+                first_exception = first_exception or exc
             except BaseException:
                 for pending in futures:
                     pending.cancel()
                 raise
+    if first_exception is not None:
+        if not any(
+            isinstance(outcome, (dict, DetectorReviewError))
+            for outcome in outcomes
+        ):
+            raise first_exception
+        error = DetectorReviewError(
+            f"detector window failed: {first_exception}",
+            analysis=dict(first_error.analysis) if first_error is not None else {},
+        )
+        _retain_failed_window_receipts(error, outcomes)
+        raise error from first_exception
     if first_error is not None:
-        _retain_failed_window_receipts(first_error, receipts)
+        _retain_failed_window_receipts(first_error, outcomes)
         raise first_error
-    return receipts
+    return [outcome for outcome in outcomes if isinstance(outcome, dict)]
 
 
 def _retain_failed_window_receipts(
     error: DetectorReviewError,
-    completed: list[dict[str, Any]],
+    outcomes: list[dict[str, Any] | Exception | None],
 ) -> None:
-    failed = {
-        "window": dict(error.analysis.get("window") or {}),
-        "first_pass": dict(error.analysis.get("first_pass") or {}),
-        "second_pass": dict(error.analysis.get("second_pass") or {}),
-    }
-    receipts = [*completed, failed]
+    receipts = [
+        (
+            outcome
+            if isinstance(outcome, dict)
+            else {
+                "window": dict(outcome.analysis.get("window") or {}),
+                "first_pass": dict(outcome.analysis.get("first_pass") or {}),
+                "second_pass": dict(outcome.analysis.get("second_pass") or {}),
+                "usage": dict(outcome.analysis.get("usage") or {}),
+                "provider_calls": int(outcome.analysis.get("provider_calls") or 0),
+                "asset_evidence": list(outcome.analysis.get("asset_evidence") or []),
+                "citations": list(outcome.analysis.get("citations") or []),
+                "candidates": list(outcome.analysis.get("candidates") or []),
+                "criteria": list(outcome.analysis.get("criteria") or []),
+            }
+        )
+        for outcome in outcomes
+        if isinstance(outcome, (dict, DetectorReviewError))
+    ]
+    failed_exceptions = [
+        outcome
+        for outcome in outcomes
+        if isinstance(outcome, Exception)
+        and not isinstance(outcome, DetectorReviewError)
+    ]
     error.analysis["window_receipts"] = receipts
     error.analysis["first_pass"] = {
         "method": "llm",
-        "status": "completed",
+        "status": "failed" if failed_exceptions else "completed",
         "windows": [
             dict(receipt.get("first_pass") or {})
             for receipt in receipts
         ],
     }
-    usage: Counter[str] = Counter(error.analysis.get("usage") or {})
-    for receipt in completed:
+    usage: Counter[str] = Counter()
+    provider_calls = 0
+    asset_evidence: list[dict[str, Any]] = []
+    for receipt in receipts:
         usage.update(receipt.get("usage") or {})
+        provider_calls += int(receipt.get("provider_calls") or 0)
+        asset_evidence.extend(receipt.get("asset_evidence") or [])
+    for exc in failed_exceptions:
+        usage.update(getattr(exc, "usage", {}) or {})
+        provider_calls += int(getattr(exc, "provider_calls", 0) or 0)
+        asset_evidence.extend(getattr(exc, "asset_evidence", []) or [])
     error.analysis["usage"] = dict(usage)
-    error.analysis["provider_calls"] = int(error.analysis.get("provider_calls") or 0) + sum(
-        int(receipt.get("provider_calls") or 0) for receipt in completed
-    )
+    error.analysis["provider_calls"] = provider_calls
+    error.analysis["asset_evidence"] = asset_evidence
 
 
 class Detector:
@@ -305,7 +379,8 @@ class Detector:
             "second_pass": self.second_pass,
             "review_on": self.review_on,
             "evidence_scope": self.rubric.evidence_scope,
-            "condition_ids": [condition.id for condition in self.rubric.conditions],
+            "criterion_ids": [criterion.id for criterion in self.rubric.criteria],
+            "subtype_ids": [subtype.id for subtype in self.rubric.subtypes],
             "agentic_reviewer_configuration_sha256": (
                 self.agentic_reviewer.judge()["configuration_sha256"]
                 if self.agentic_reviewer is not None
@@ -323,15 +398,15 @@ class Detector:
             "window_policy_sha256": hashlib.sha256(
                 (
                     DETECTOR_WINDOW_POLICY
-                    + UNCONDITIONED_WINDOW_POLICY
-                    + CONDITIONED_WINDOW_POLICY
+                    + VERDICT_WINDOW_POLICY
+                    + CRITERIA_WINDOW_POLICY
                 ).encode("utf-8")
             ).hexdigest(),
             "reconciliation_policy_sha256": (
                 hashlib.sha256(
                     DETECTOR_RECONCILIATION_POLICY.encode("utf-8")
                 ).hexdigest()
-                if self.rubric.conditions and self.second_pass != "agentic"
+                if self.rubric.criteria and self.second_pass != "agentic"
                 else None
             ),
             "observation_schema_sha256": _json_sha256(OBSERVATION_SCHEMA),
@@ -393,19 +468,107 @@ class Detector:
 
         workers = min(self.window_workers, len(evidence))
         receipts = _judge_windows(evidence, judge_window, workers)
+        first_pass = {
+            "method": "llm",
+            "status": "completed",
+            "windows": [dict(receipt["first_pass"]) for receipt in receipts],
+        }
+        second_windows = [
+            dict(receipt["second_pass"])
+            for receipt in receipts
+            if receipt["second_pass"].get("status") != "skipped"
+        ]
+        second_pass = (
+            {
+                "method": "llm",
+                "status": "completed",
+                "windows": second_windows,
+            }
+            if second_windows
+            else {
+                "method": self.second_pass,
+                "status": "skipped",
+                **(
+                    {"reason": "screen_not_flagged"}
+                    if self.second_pass != "off"
+                    else {}
+                ),
+            }
+        )
+        window_review_disagreed = any(
+            receipt["second_pass"].get("status") == "completed"
+            and receipt["second_pass"].get("verdict")
+            != receipt["first_pass"].get("verdict")
+            for receipt in receipts
+        )
         reconciliation: dict[str, Any] | None = None
         if (
-            self.rubric.conditions
+            self.rubric.criteria
             and len(receipts) > 1
             and self.second_pass != "agentic"
             and any(receipt.get("candidates") for receipt in receipts)
         ):
-            reconciliation = self._reconcile_windows(
-                incident,
-                receipts,
-                windows,
-                artifact_source=artifact_source,
-            )
+            try:
+                reconciliation = self._reconcile_windows(
+                    incident,
+                    receipts,
+                    windows,
+                    artifact_source=artifact_source,
+                )
+            except Exception as exc:
+                usage: Counter[str] = Counter()
+                for receipt in receipts:
+                    usage.update(receipt.get("usage") or {})
+                usage.update(getattr(exc, "usage", {}) or {})
+                candidates = [
+                    candidate
+                    for receipt in receipts
+                    for candidate in receipt.get("candidates") or []
+                ]
+                raise DetectorReviewError(
+                    f"detector reconciliation failed: {exc}",
+                    analysis={
+                        "incident_id": incident_id,
+                        "incident_sha256": incident_sha256,
+                        "evidence_sha256": scoped.sha256,
+                        "rubric": self.rubric.to_dict(),
+                        "first_pass": first_pass,
+                        "second_pass": second_pass,
+                        "windowed": bool(windows),
+                        "window_count": len(windows),
+                        "window_receipts": receipts,
+                        "asset_evidence": [
+                            evidence
+                            for receipt in receipts
+                            for evidence in receipt.get("asset_evidence") or []
+                        ]
+                        + list(getattr(exc, "asset_evidence", []) or []),
+                        "criteria": [],
+                        "candidates": candidates,
+                        "observed_subtype_ids": list(
+                            observed_candidate_subtypes(candidates)
+                        ),
+                        "reconciliation": {
+                            "method": "llm_rollout_reconciliation",
+                            "status": "failed",
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        },
+                        "review_status": (
+                            "review_disagreed"
+                            if window_review_disagreed
+                            else "reviewed"
+                        )
+                        if second_windows
+                        else "screened_only",
+                        "provider_calls": sum(
+                            int(receipt.get("provider_calls") or 0)
+                            for receipt in receipts
+                        )
+                        + int(getattr(exc, "provider_calls", 0) or 0),
+                        "usage": dict(usage),
+                    },
+                ) from exc
             selected = reconciliation
             verdict = reconciliation["verdict"]
         else:
@@ -437,33 +600,6 @@ class Detector:
             usage.update(receipt.get("usage") or {})
         if reconciliation is not None:
             usage.update(reconciliation.get("usage") or {})
-        first_pass = {
-            "method": "llm",
-            "status": "completed",
-            "windows": [dict(receipt["first_pass"]) for receipt in receipts],
-        }
-        second_windows = [
-            dict(receipt["second_pass"])
-            for receipt in receipts
-            if receipt["second_pass"].get("status") != "skipped"
-        ]
-        second_pass = (
-            {
-                "method": "llm",
-                "status": "completed",
-                "windows": second_windows,
-            }
-            if second_windows
-            else {
-                "method": self.second_pass,
-                "status": "skipped",
-                **(
-                    {"reason": "screen_not_flagged"}
-                    if self.second_pass != "off"
-                    else {}
-                ),
-            }
-        )
         agentic_review: dict[str, Any] | None = None
         pre_agentic_verdict = verdict
         reviewer = self.agentic_reviewer
@@ -478,7 +614,7 @@ class Detector:
                 "evidence_support": selected["evidence_support"],
                 "citations": list(selected["citations"]),
                 "candidates": list(selected.get("candidates") or []),
-                "conditions": list(selected.get("conditions") or []),
+                "criteria": list(selected.get("criteria") or []),
             }
             try:
                 review = reviewer.review_scoped(
@@ -488,6 +624,10 @@ class Detector:
                     artifact_source=artifact_source,
                 )
             except Exception as exc:
+                failed_usage = dict(getattr(exc, "usage", {}) or {})
+                failed_provider_calls = int(
+                    getattr(exc, "provider_calls", 0) or 0
+                )
                 raise DetectorReviewError(
                     f"agentic detector review failed: {exc}",
                     analysis={
@@ -509,13 +649,21 @@ class Detector:
                         "windowed": bool(windows),
                         "window_count": len(windows) if windows else 1,
                         "window_receipts": receipts,
-                        "conditions": list(selected.get("conditions") or []),
+                        "criteria": list(selected.get("criteria") or []),
                         "candidates": list(selected.get("candidates") or []),
+                        "observed_subtype_ids": list(
+                            observed_candidate_subtypes(
+                                list(selected.get("candidates") or [])
+                            )
+                        ),
                         "review_status": "review_failed",
                         "provider_calls": sum(
                             int(receipt["provider_calls"]) for receipt in receipts
+                        )
+                        + failed_provider_calls,
+                        "usage": dict(
+                            usage + Counter(failed_usage)
                         ),
-                        "usage": dict(usage),
                     },
                 ) from exc
             agentic_review = review
@@ -538,15 +686,17 @@ class Detector:
             + int((agentic_review or {}).get("provider_calls") or 0)
         )
         reviewed = agentic_review is not None or bool(second_windows)
+        agentic_reconciled_windows = (
+            agentic_review is not None
+            and bool(self.rubric.criteria)
+            and len(receipts) > 1
+            and pre_agentic_verdict == "insufficient_evidence"
+            and any(receipt.get("candidates") for receipt in receipts)
+        )
         review_disagreed = (
-            verdict != pre_agentic_verdict
+            verdict != pre_agentic_verdict and not agentic_reconciled_windows
             if agentic_review is not None
-            else any(
-                receipt["second_pass"].get("status") == "completed"
-                and receipt["second_pass"].get("verdict")
-                != receipt["first_pass"].get("verdict")
-                for receipt in receipts
-            )
+            else window_review_disagreed
         )
         review_status = (
             "review_disagreed"
@@ -586,8 +736,11 @@ class Detector:
                 )
                 for evidence in receipt.get("asset_evidence") or ()
             ),
-            conditions=tuple(selected.get("conditions") or ()),
+            criteria=tuple(selected.get("criteria") or ()),
             candidates=tuple(selected.get("candidates") or ()),
+            observed_subtype_ids=observed_candidate_subtypes(
+                list(selected.get("candidates") or ())
+            ),
             reconciliation=(
                 {
                     key: value
@@ -622,6 +775,7 @@ class Detector:
         window_candidates = [
             {
                 "window": receipt["window"],
+                "evidence_support": receipt["evidence_support"],
                 "candidates": [
                     {
                         **candidate,
@@ -640,9 +794,10 @@ class Detector:
             "detector": {
                 "rubric_id": self.rubric.rubric_id,
                 "rubric": self.rubric.body,
-                "conditions": [
-                    condition.to_dict() for condition in self.rubric.conditions
+                "criteria": [
+                    criterion.to_dict() for criterion in self.rubric.criteria
                 ],
+                "subtypes": [subtype.to_dict() for subtype in self.rubric.subtypes],
             },
             "window_candidates": window_candidates,
             "citation_reference_guide": _citation_reference_guide(context),
@@ -665,7 +820,7 @@ class Detector:
         artifact_source: dict[str, Any] | None,
     ) -> dict[str, Any]:
         windowed = window_count > 1
-        conditioned = bool(self.rubric.conditions)
+        has_criteria = bool(self.rubric.criteria)
         state: dict[str, Any] = {
             "incident": incident,
             "detector": {
@@ -674,14 +829,15 @@ class Detector:
                 "leaf_code": self.rubric.leaf_code,
                 "leaf_label": self.rubric.leaf_label,
                 "rubric": self.rubric.body,
-                "conditions": [
-                    condition.to_dict() for condition in self.rubric.conditions
+                "criteria": [
+                    criterion.to_dict() for criterion in self.rubric.criteria
                 ],
+                "subtypes": [subtype.to_dict() for subtype in self.rubric.subtypes],
             },
             "citation_reference_guide": _citation_reference_guide(incident),
             "judge_instructions": judge_instructions(
                 windowed=windowed,
-                conditioned=conditioned,
+                has_criteria=has_criteria,
             ),
         }
         if windowed:
@@ -713,7 +869,7 @@ class Detector:
                 **state,
                 "judge_instructions": judge_instructions(
                     windowed=windowed,
-                    conditioned=conditioned,
+                    has_criteria=has_criteria,
                     review=True,
                 ),
                 "first_pass": _pass_receipt(first, method="llm"),
@@ -724,6 +880,10 @@ class Detector:
                     artifact_source=artifact_source,
                 )
             except Exception as exc:
+                failed_usage = dict(getattr(exc, "usage", {}) or {})
+                failed_provider_calls = int(
+                    getattr(exc, "provider_calls", 0) or 0
+                )
                 raise DetectorReviewError(
                     f"LLM detector review failed: {exc}",
                     analysis={
@@ -736,11 +896,22 @@ class Detector:
                             "error": str(exc),
                         },
                         "review_status": "review_failed",
-                        "provider_calls": int(first["provider_calls"]),
-                        "usage": dict(first.get("usage") or {}),
+                        "provider_calls": (
+                            int(first["provider_calls"]) + failed_provider_calls
+                        ),
+                        "usage": dict(
+                            Counter(first.get("usage") or {}) + Counter(failed_usage)
+                        ),
+                        "asset_evidence": list(first.get("asset_evidence") or [])
+                        + list(getattr(exc, "asset_evidence", []) or []),
                         "citations": list(first["citations"]),
                         "candidates": list(first.get("candidates") or []),
-                        "conditions": list(first.get("conditions") or []),
+                        "criteria": list(first.get("criteria") or []),
+                        "observed_subtype_ids": list(
+                            observed_candidate_subtypes(
+                                list(first.get("candidates") or [])
+                            )
+                        ),
                     },
                 ) from exc
             final = reviewed
@@ -762,7 +933,7 @@ class Detector:
                 )
             },
             "candidates": list(final.get("candidates") or []),
-            "conditions": list(final.get("conditions") or []),
+            "criteria": list(final.get("criteria") or []),
             "usage": dict(usage),
             "provider_calls": provider_calls,
             "asset_evidence": asset_evidence,
@@ -776,7 +947,7 @@ class Detector:
         *,
         artifact_source: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        questions = detector_questions(conditioned=bool(self.rubric.conditions))
+        questions = detector_questions(has_criteria=bool(self.rubric.criteria))
         usage: Counter[str] = Counter()
         all_asset_evidence: list[dict[str, Any]] = []
         total_provider_calls = 0
@@ -792,8 +963,8 @@ class Detector:
             all_asset_evidence.extend(asset_evidence)
             total_provider_calls += provider_calls
             try:
-                if self.rubric.conditions:
-                    result = self._condition_result(response.answers, state)
+                if self.rubric.criteria:
+                    result = self._criteria_result(response.answers, state)
                     return {
                         **result,
                         "model": response.model,
@@ -819,6 +990,13 @@ class Detector:
                 validate_evidence_references({"citations": citations}, state)
             except ProviderError as exc:
                 if validation_attempt:
+                    exc.__dict__.update(
+                        {
+                            "usage": dict(usage),
+                            "provider_calls": total_provider_calls,
+                            "asset_evidence": all_asset_evidence,
+                        }
+                    )
                     raise
                 evaluation_state = {
                     **state,
@@ -845,7 +1023,7 @@ class Detector:
             }
         raise AssertionError("detector validation loop did not return or raise")
 
-    def _condition_result(
+    def _criteria_result(
         self,
         answers: dict[str, dict[str, Any]],
         state: dict[str, Any],
@@ -866,24 +1044,47 @@ class Detector:
         candidate_ids = [candidate["candidate_id"] for candidate in candidates]
         if len(set(candidate_ids)) != len(candidate_ids):
             raise ProviderError("detector candidate ids must be unique within one pass")
-        verdict, selected = derive_condition_verdict(candidates, support)
+        window_groups = [
+            group
+            for group in state.get("window_candidates") or []
+            if isinstance(group, dict)
+        ]
+        if any(group.get("evidence_support") == "insufficient" for group in window_groups):
+            support = "insufficient"
+        elif support == "complete" and any(
+            group.get("evidence_support") == "partial" and not group.get("candidates")
+            for group in window_groups
+        ):
+            support = "partial"
+        verdict, selected = derive_criteria_verdict(candidates, support)
+        if self.rubric.subtypes:
+            missing_subtypes = [
+                candidate["candidate_id"]
+                for candidate in _qualifying_candidates(candidates)
+                if not candidate.get("subtype_id")
+            ]
+            if missing_subtypes:
+                raise ProviderError(
+                    "observed candidates require a declared subtype: "
+                    + ", ".join(repr(candidate_id) for candidate_id in missing_subtypes)
+                )
         citations = (
             [
                 citation
-                for condition in selected["conditions"]
-                for citation in condition["citations"]
+                for criterion in selected["criteria"]
+                for citation in criterion["citations"]
             ]
             if selected is not None
             else []
         )
         rationale = (
-            f"All required conditions support candidate {selected['candidate_id']}: "
+            f"All required criteria support candidate {selected['candidate_id']}: "
             f"{selected['gap']}"
             if selected is not None
             else (
                 "Candidate evidence is incomplete."
                 if verdict == "insufficient_evidence"
-                else "No coherent candidate satisfies every required condition."
+                else "No coherent candidate satisfies every required criterion."
             )
         )
         return {
@@ -892,7 +1093,7 @@ class Detector:
             "evidence_support": support,
             "citations": citations,
             "candidates": candidates,
-            "conditions": selected["conditions"] if selected is not None else [],
+            "criteria": selected["criteria"] if selected is not None else [],
         }
 
     def _validate_candidate(
@@ -907,6 +1108,17 @@ class Detector:
             raise ProviderError(f"detector candidate {index} has no nonblank candidate_id")
         if not isinstance(gap, str) or not gap.strip():
             raise ProviderError(f"detector candidate {candidate_id!r} has no concrete gap")
+        subtype_id = candidate.get("subtype_id")
+        expected_subtype_ids = [subtype.id for subtype in self.rubric.subtypes]
+        if expected_subtype_ids:
+            if subtype_id is not None and subtype_id not in expected_subtype_ids:
+                raise ProviderError(
+                    f"detector candidate {candidate_id!r} has invalid subtype_id {subtype_id!r}"
+                )
+        elif subtype_id is not None:
+            raise ProviderError(
+                f"detector candidate {candidate_id!r} declares a subtype without a subtype rubric"
+            )
         source_candidate_ids = candidate.get("source_candidate_ids", [])
         if not isinstance(source_candidate_ids, list) or any(
             not isinstance(source_id, str) or not source_id
@@ -931,47 +1143,47 @@ class Detector:
             raise ProviderError(
                 f"window candidate {candidate_id!r} cannot declare source candidates"
             )
-        raw_conditions = candidate.get("conditions")
-        if not isinstance(raw_conditions, list) or any(
-            not isinstance(condition, dict) for condition in raw_conditions
+        raw_criteria = candidate.get("criteria")
+        if not isinstance(raw_criteria, list) or any(
+            not isinstance(criterion, dict) for criterion in raw_criteria
         ):
-            raise ProviderError(f"detector candidate {candidate_id!r} conditions are invalid")
+            raise ProviderError(f"detector candidate {candidate_id!r} criteria are invalid")
         by_id: dict[str, dict[str, Any]] = {}
-        expected_ids = [condition.id for condition in self.rubric.conditions]
-        for assessment in raw_conditions:
-            condition_id = assessment.get("condition_id")
-            if condition_id not in expected_ids or condition_id in by_id:
+        expected_ids = [criterion.id for criterion in self.rubric.criteria]
+        for assessment in raw_criteria:
+            criterion_id = assessment.get("criterion_id")
+            if criterion_id not in expected_ids or criterion_id in by_id:
                 raise ProviderError(
-                    f"detector candidate {candidate_id!r} has invalid condition id "
-                    f"{condition_id!r}"
+                    f"detector candidate {candidate_id!r} has invalid criterion id "
+                    f"{criterion_id!r}"
                 )
             status = assessment.get("status")
             rationale = assessment.get("rationale")
             citations = assessment.get("citations")
-            if status not in _CONDITION_STATUSES:
+            if status not in _CRITERION_STATUSES:
                 raise ProviderError(
-                    f"detector condition {condition_id!r} has invalid status {status!r}"
+                    f"detector criterion {criterion_id!r} has invalid status {status!r}"
                 )
             if not isinstance(rationale, str) or not rationale.strip():
                 raise ProviderError(
-                    f"detector condition {condition_id!r} requires a rationale"
+                    f"detector criterion {criterion_id!r} requires a rationale"
                 )
             if not isinstance(citations, list) or any(
                 not isinstance(citation, dict) for citation in citations
             ):
                 raise ProviderError(
-                    f"detector condition {condition_id!r} citations must be objects"
+                    f"detector criterion {criterion_id!r} citations must be objects"
                 )
             if status in {"supported", "refuted"} and not citations:
                 raise ProviderError(
-                    f"detector condition {condition_id!r} status {status} requires a citation"
+                    f"detector criterion {criterion_id!r} status {status} requires a citation"
                 )
             if not reconciling:
                 validate_evidence_references({"citations": citations}, state)
             elif status == "supported":
                 _validate_source_witnesses(
                     candidate_id=str(candidate_id),
-                    condition_id=str(condition_id),
+                    criterion_id=str(criterion_id),
                     citations=citations,
                     source_candidate_ids=source_candidate_ids,
                     source_candidates=source_candidates,
@@ -980,6 +1192,8 @@ class Detector:
                 linked = _source_citation_identities(
                     source_candidate_ids,
                     source_candidates,
+                    criterion_id=str(criterion_id),
+                    status="refuted" if status == "refuted" else None,
                 )
                 unlinked = [
                     citation
@@ -988,8 +1202,8 @@ class Detector:
                 ]
                 if unlinked:
                     validate_evidence_references({"citations": unlinked}, state)
-            by_id[str(condition_id)] = {
-                "condition_id": condition_id,
+            by_id[str(criterion_id)] = {
+                "criterion_id": criterion_id,
                 "status": status,
                 "rationale": rationale.strip(),
                 "citations": citations,
@@ -997,13 +1211,14 @@ class Detector:
         if set(by_id) != set(expected_ids):
             missing = sorted(set(expected_ids) - set(by_id))
             raise ProviderError(
-                f"detector candidate {candidate_id!r} is missing conditions: {missing}"
+                f"detector candidate {candidate_id!r} is missing criteria: {missing}"
             )
         return {
             "candidate_id": candidate_id.strip(),
             "gap": gap.strip(),
+            **({"subtype_id": subtype_id} if subtype_id is not None else {}),
             "source_candidate_ids": list(source_candidate_ids),
-            "conditions": [by_id[condition_id] for condition_id in expected_ids],
+            "criteria": [by_id[criterion_id] for criterion_id in expected_ids],
         }
 
 
@@ -1066,17 +1281,17 @@ def _source_citation_identities(
     source_candidate_ids: list[str],
     source_candidates: dict[str, dict[str, Any]],
     *,
-    condition_id: str | None = None,
+    criterion_id: str | None = None,
     status: str | None = None,
 ) -> set[str]:
     return {
         _citation_identity(citation)
         for source_id in source_candidate_ids
-        for condition in source_candidates[source_id].get("conditions") or []
-        if isinstance(condition, dict)
-        and (condition_id is None or condition.get("condition_id") == condition_id)
-        and (status is None or condition.get("status") == status)
-        for citation in condition.get("citations") or []
+        for criterion in source_candidates[source_id].get("criteria") or []
+        if isinstance(criterion, dict)
+        and (criterion_id is None or criterion.get("criterion_id") == criterion_id)
+        and (status is None or criterion.get("status") == status)
+        for citation in criterion.get("citations") or []
         if isinstance(citation, dict)
     }
 
@@ -1084,7 +1299,7 @@ def _source_citation_identities(
 def _validate_source_witnesses(
     *,
     candidate_id: str,
-    condition_id: str,
+    criterion_id: str,
     citations: list[dict[str, Any]],
     source_candidate_ids: list[str],
     source_candidates: dict[str, dict[str, Any]],
@@ -1092,12 +1307,12 @@ def _validate_source_witnesses(
     source_citations = _source_citation_identities(
         source_candidate_ids,
         source_candidates,
-        condition_id=condition_id,
+        criterion_id=criterion_id,
         status="supported",
     )
     if not source_citations:
         raise ProviderError(
-            f"reconciled candidate {candidate_id!r} condition {condition_id!r} "
+            f"reconciled candidate {candidate_id!r} criterion {criterion_id!r} "
             "has no linked source witness"
         )
     if any(
@@ -1105,7 +1320,7 @@ def _validate_source_witnesses(
         for citation in citations
     ):
         raise ProviderError(
-            f"reconciled candidate {candidate_id!r} condition {condition_id!r} "
+            f"reconciled candidate {candidate_id!r} criterion {criterion_id!r} "
             "cites evidence outside its linked source witnesses"
         )
 
@@ -1138,5 +1353,5 @@ def _pass_receipt(receipt: dict[str, Any], *, method: str) -> dict[str, Any]:
         "usage": dict(receipt.get("usage") or {}),
         "asset_evidence": list(receipt.get("asset_evidence") or ()),
         "candidates": list(receipt.get("candidates") or ()),
-        "conditions": list(receipt.get("conditions") or ()),
+        "criteria": list(receipt.get("criteria") or ()),
     }

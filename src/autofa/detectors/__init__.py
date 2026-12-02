@@ -5,6 +5,12 @@
 
 from .detector import DetectionResult, Detector
 from .record import summarize_detections
-from .rubric import DetectorRubric
+from .rubric import DetectorRubric, RubricSubtype
 
-__all__ = ["DetectionResult", "Detector", "DetectorRubric", "summarize_detections"]
+__all__ = [
+    "DetectionResult",
+    "Detector",
+    "DetectorRubric",
+    "RubricSubtype",
+    "summarize_detections",
+]

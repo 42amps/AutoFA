@@ -385,8 +385,8 @@ def _rubrics(args: argparse.Namespace, cfg: Any, taxonomy: Any) -> list[Detector
             rubric = DetectorRubric.from_taxonomy(taxonomy, leaf)
             if (leaf.code or leaf.id) == "OWN-SAT":
                 log.warning(
-                    "OWN-SAT uses the legacy unconditioned taxonomy criterion; "
-                    "use PT (or an explicit Markdown override) for conditioned Premature "
+                    "OWN-SAT uses the legacy taxonomy criterion without rubric criteria; "
+                    "use PT (or an explicit Markdown override) for criteria-based Premature "
                     "Termination"
                 )
         else:

@@ -175,8 +175,9 @@ def detection_record(
         "window_count": int(analysis.get("window_count") or 1),
         "window_receipts": list(analysis.get("window_receipts") or []),
         "asset_evidence": list(analysis.get("asset_evidence") or []),
-        "conditions": list(analysis.get("conditions") or []),
+        "criteria": list(analysis.get("criteria") or []),
         "candidates": list(analysis.get("candidates") or []),
+        "observed_subtype_ids": list(analysis.get("observed_subtype_ids") or []),
         "reconciliation": analysis.get("reconciliation") or {},
         "review_status": analysis.get("review_status") or "screened_only",
         "judge": {

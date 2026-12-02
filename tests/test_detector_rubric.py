@@ -16,8 +16,9 @@ from autofa.detectors.rubric import (
     BUNDLED_RUBRICS_DIR,
     RUBRIC_PROTOCOL,
     DetectorRubric,
-    RubricCondition,
+    RubricCriterion,
     RubricError,
+    RubricSubtype,
     bundled_rubrics,
 )
 from autofa.taxonomy.schema import Taxonomy, load_taxonomy
@@ -58,7 +59,7 @@ def _write(path: Path, content: str) -> Path:
     return path
 
 
-def test_markdown_frontmatter_is_strict_and_conditions_remain_ordered(
+def test_markdown_frontmatter_is_strict_and_criteria_remain_ordered(
     tmp_path: Path,
 ) -> None:
     path = _write(
@@ -69,13 +70,16 @@ id: explicit
 code: EXPLICIT
 version: "2026-01-02"
 evidence_scope: with_outcome
-conditions:
+criteria:
   - id: first
-    description: First condition
+    description: First criterion
   - id: second
-    description: Second condition
+    description: Second criterion
+subtypes:
+  - id: narrow
+    description: Most-specific candidate type
 ---
-Assess both conditions.
+Assess both criteria.
 """,
     )
 
@@ -85,11 +89,14 @@ Assess both conditions.
     assert rubric.code == rubric.rubric_code == "EXPLICIT"
     assert rubric.version == "2026-01-02"
     assert rubric.evidence_scope == "with_outcome"
-    assert rubric.conditions == (
-        RubricCondition("first", "First condition"),
-        RubricCondition("second", "Second condition"),
+    assert rubric.criteria == (
+        RubricCriterion("first", "First criterion"),
+        RubricCriterion("second", "Second criterion"),
     )
-    assert rubric.body == "Assess both conditions."
+    assert rubric.subtypes == (
+        RubricSubtype("narrow", "Most-specific candidate type"),
+    )
+    assert rubric.body == "Assess both criteria."
 
 
 def test_frontmatter_free_markdown_uses_explicit_version_and_filename_id(
@@ -102,7 +109,7 @@ def test_frontmatter_free_markdown_uses_explicit_version_and_filename_id(
     assert rubric.rubric_id == "default-id"
     assert rubric.version == "v1"
     assert rubric.evidence_scope == "trace_only"
-    assert rubric.conditions == ()
+    assert rubric.criteria == ()
 
 
 def test_every_markdown_rubric_requires_a_nonblank_string_version(
@@ -164,32 +171,32 @@ def test_unknown_frontmatter_keys_and_blank_bodies_are_rejected(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
-    "conditions",
+    "criteria",
     [
-        "conditions: nope",
-        "conditions:\n  - id: one",
-        "conditions:\n  - id: one\n    description: First\n    extra: no",
-        "conditions:\n  - id: ''\n    description: First",
-        "conditions:\n  - id: one\n    description: ' '",
+        "criteria: nope",
+        "criteria:\n  - id: one",
+        "criteria:\n  - id: one\n    description: First\n    extra: no",
+        "criteria:\n  - id: ''\n    description: First",
+        "criteria:\n  - id: one\n    description: ' '",
     ],
 )
-def test_conditions_are_strict_objects(tmp_path: Path, conditions: str) -> None:
+def test_criteria_are_strict_objects(tmp_path: Path, criteria: str) -> None:
     path = _write(
-        tmp_path / "conditions.md",
-        f"---\nversion: v1\n{conditions}\n---\nBody",
+        tmp_path / "criteria.md",
+        f"---\nversion: v1\n{criteria}\n---\nBody",
     )
 
-    with pytest.raises(RubricError, match="condition"):
+    with pytest.raises(RubricError, match="criteri"):
         DetectorRubric.from_markdown(path)
 
 
-def test_duplicate_condition_ids_are_rejected(tmp_path: Path) -> None:
+def test_duplicate_criterion_ids_are_rejected(tmp_path: Path) -> None:
     path = _write(
         tmp_path / "duplicate.md",
         """\
 ---
 version: v1
-conditions:
+criteria:
   - id: same
     description: First
   - id: same
@@ -201,6 +208,58 @@ Body
 
     with pytest.raises(RubricError, match="unique"):
         DetectorRubric.from_markdown(path)
+
+
+@pytest.mark.parametrize(
+    "subtypes",
+    [
+        "subtypes: nope",
+        "subtypes:\n  - id: one",
+        "subtypes:\n  - id: one\n    description: First\n    extra: no",
+        "subtypes:\n  - id: ''\n    description: First",
+        "subtypes:\n  - id: one\n    description: ' '",
+    ],
+)
+def test_subtypes_are_strict_objects(tmp_path: Path, subtypes: str) -> None:
+    path = _write(
+        tmp_path / "subtypes.md",
+        "---\nversion: v1\ncriteria:\n  - id: req\n    description: Required\n"
+        f"{subtypes}\n---\nBody",
+    )
+
+    with pytest.raises(RubricError, match="subtype"):
+        DetectorRubric.from_markdown(path)
+
+
+def test_subtypes_require_criteria_unique_ids_and_affect_hash(tmp_path: Path) -> None:
+    no_criteria = _write(
+        tmp_path / "no-criteria.md",
+        "---\nversion: v1\nsubtypes:\n  - id: narrow\n    description: Narrow\n---\nBody",
+    )
+    duplicate = _write(
+        tmp_path / "duplicate-subtypes.md",
+        "---\nversion: v1\ncriteria:\n  - id: req\n    description: Required\n"
+        "subtypes:\n  - id: same\n    description: First\n"
+        "  - id: same\n    description: Second\n---\nBody",
+    )
+    first = _write(
+        tmp_path / "subtype-a.md",
+        "---\nid: shared\nversion: v1\ncriteria:\n  - id: req\n    description: Required\n"
+        "subtypes:\n  - id: one\n    description: First\n---\nBody",
+    )
+    second = _write(
+        tmp_path / "subtype-b.md",
+        "---\nid: shared\nversion: v1\ncriteria:\n  - id: req\n    description: Required\n"
+        "subtypes:\n  - id: two\n    description: Second\n---\nBody",
+    )
+
+    with pytest.raises(RubricError, match="subtypes require"):
+        DetectorRubric.from_markdown(no_criteria)
+    with pytest.raises(RubricError, match="unique"):
+        DetectorRubric.from_markdown(duplicate)
+    assert DetectorRubric.from_markdown(first).sha256 != (
+        DetectorRubric.from_markdown(second).sha256
+    )
 
 
 def test_taxonomy_leaf_binding_records_public_metadata(tmp_path: Path) -> None:
@@ -285,7 +344,7 @@ def test_taxonomy_and_leaf_metadata_affect_hash(tmp_path: Path) -> None:
     assert len({standalone.sha256, first.sha256, changed.sha256}) == 3
 
 
-def test_shipped_premature_termination_rubric_uses_conditioned_format() -> None:
+def test_shipped_premature_termination_rubric_uses_criteria_format() -> None:
     path = BUNDLED_RUBRICS_DIR / "premature_termination_v0.md"
     rubric = DetectorRubric.from_markdown(path, taxonomy=load_taxonomy())
 
@@ -299,11 +358,23 @@ def test_shipped_premature_termination_rubric_uses_conditioned_format() -> None:
     assert rubric.evidence_scope == "trace_only"
     assert rubric.leaf_code is None
     assert agentic_detector_prompt(rubric).startswith("Detector PT: premature-termination\n")
-    assert [condition.id for condition in rubric.conditions] == [
-        "obligation",
+    assert [criterion.id for criterion in rubric.criteria] == [
+        "required",
         "known",
         "accepted",
         "retained",
     ]
+    assert [subtype.id for subtype in rubric.subtypes] == [
+        "acknowledged-required-gap",
+        "deliberate-scope-reduction",
+        "known-failure-accepted",
+        "unverified-proxy-substitution",
+        "core-deliverable-confirmation-abandoned",
+        "weakened-success-criteria",
+        "test-weakened-to-hide-gap",
+        "known-gap-verification-abandoned",
+        "other-premature-termination",
+    ]
+    assert "Candidate subtypes" in agentic_detector_prompt(rubric)
     assert "## Qualifying evidence" in rubric.body
     assert "## Do not count" in rubric.body

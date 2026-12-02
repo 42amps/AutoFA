@@ -19,7 +19,7 @@ The default `trace_only` evidence scope hides reward, grader, verifier, and
 outcome evidence from the judge. The source outcome remains in the output for
 descriptive stratification. A rubric may opt into `with_outcome` when its
 construct genuinely requires evaluator evidence. Hidden tests cannot
-retroactively create a task obligation under `trace_only`.
+retroactively create a task requirement under `trace_only`.
 
 An `observed` verdict requires affirmative cited evidence. `not_observed`
 requires enough coverage to assess the full rubric. Missing or truncated
@@ -35,9 +35,9 @@ id: premature-termination
 code: PT
 version: "1"
 evidence_scope: trace_only
-conditions:
-  - id: obligation
-    description: A stated or reasonably implied task obligation is unmet.
+criteria:
+  - id: required
+    description: The task states or clearly implies the missing behavior.
   - id: known
     description: The agent recognizes the concrete gap.
   - id: accepted
@@ -48,15 +48,22 @@ conditions:
 Detect consciously accepted reductions of required task scope.
 ```
 
-`id`, optional short `code`, `version`, rubric text, evidence scope, conditions,
-and optional taxonomy binding are hashed into the measurement identity.
+`id`, optional short `code`, `version`, rubric text, evidence scope, criteria,
+optional candidate subtypes, and optional taxonomy binding are hashed into the measurement identity.
 Versions are mandatory strings; quote date-shaped YAML values.
 
-Conditions enable evidence-first measurement. The judge assesses every
-condition for each concrete candidate as `supported`, `refuted`, or `unknown`.
-AutoFA derives the final verdict. It never combines conditions from unrelated
-gaps. For multi-window traces, a rollout-level reconciliation checks candidate
-identity and later repairs before deriving a result.
+Criteria are the diagnostic checks that decide whether the behavior applies.
+The judge assesses every criterion for each concrete candidate as `supported`,
+`refuted`, or `unknown`. AutoFA derives the final verdict. It never combines
+criteria from unrelated gaps. For multi-window traces, a rollout-level
+reconciliation checks candidate identity and later repairs before deriving a
+result.
+
+Subtypes distinguish specific manifestations of the behavior. When a rubric with
+criteria declares `subtypes`, the judge assigns one exact,
+most-specific subtype ID to each observed candidate. A rollout may report several
+observed subtype IDs when it contains several qualifying gaps. Records expose
+them in `observed_subtype_ids` while retaining each candidate's evidence.
 
 For premature termination, an omitted section or required item is positive only
 when the trace also supports recognition, conscious acceptance, and retention
@@ -64,9 +71,9 @@ of that same omission. An accidental or unnoticed omission remains an
 instruction-following failure, not premature termination.
 
 A taxonomy leaf code, ID, or label remains valid. Its default rubric comes from
-the leaf criterion and is an unconditioned legacy taxonomy measure. In
-particular, the default `OWN-SAT` criterion is not the conditioned Premature
-Termination construct above. The bundled v0 conditioned rubric ships at
+the leaf criterion and is a legacy taxonomy measure without rubric criteria. In
+particular, the default `OWN-SAT` criterion is not the criteria-based Premature
+Termination construct above. The bundled v0 criteria-based rubric ships at
 `src/autofa/detectors/rubrics/premature_termination_v0.md` and resolves directly
 by `PT` or `premature-termination` (overridable via `detector_rubrics` or
 `--rubric`). It is standalone, with no taxonomy leaf binding: several leaves can
@@ -113,13 +120,25 @@ the result `screened_only`, `reviewed`, `review_disagreed`, or
 for `--resume`; AutoFA does not silently accept the first pass.
 
 Long traces are judged in bounded windows. Task and terminal anchors remain
-visible in each window. Conditioned results are reconciled at rollout level.
+visible in each window. Criteria-based results are reconciled at rollout level.
 `--window-max-chars` overrides automatic endpoint-aware sizing, and
 `--window-workers` permits concurrent windows.
 
 Agentic passes use the configured bounded tool-call default. The advanced
 `--agentic-max-turns N` override changes it for one command; explicitly passing
-`--agentic-max-turns none` removes the bound.
+`--agentic-max-turns none` removes the bound. They run the configured harness and
+authentication; with the default `codex_auth = "endpoint"`, Codex uses the
+configured LLM endpoint ([LLM endpoints](llm-endpoints.md)).
+
+## Large runs
+
+`--workers W` judges W rollouts concurrently. To split a run across processes or
+jobs, give each one `--shard-count N --shard-index I` and its own `--output`.
+Shards share the run export and split evidence preparation and judging. Every
+shard must use the same N. Rerun a shard with `--resume` on its own output;
+shard outputs are disjoint, so concatenating them gives the full result. Each
+process reads its own environment, so shards can set the configured API key
+variable to different keys to spread provider rate limits.
 
 ## Records, resume, and summaries
 
