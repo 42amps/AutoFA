@@ -57,10 +57,11 @@ DETECTOR_RECONCILIATION_POLICY = (
     "Resolve later repairs and contradictions, and evaluate terminal criteria "
     "against the final state. Every consolidated candidate must list the exact "
     "source_candidate_ids it combines and preserve the most specific subtype supported "
-    "by those candidates. For a supported criterion, copy at least "
-    "one citation exactly from that criterion in a linked window candidate; these "
-    "linked citations are valid even when absent from citation_reference_guide. "
-    "Return consolidated candidates, not a verdict."
+    "by those candidates. For a supported criterion, every citation must be copied "
+    "exactly from that criterion in a linked window candidate (do not add uncited "
+    "references from citation_reference_guide, which is for refutations citing rollout "
+    "context); these linked citations are valid even when absent from "
+    "citation_reference_guide. Return consolidated candidates, not a verdict."
 )
 
 CITATION_REFERENCE_GUIDE_INSTRUCTIONS = (
@@ -73,8 +74,9 @@ CITATION_REFERENCE_GUIDE_INSTRUCTIONS = (
 
 ANSWER_CORRECTION_INSTRUCTIONS = (
     "Return a fresh corrected complete answer. Reassess the evidence "
-    "rather than preserving the previous verdict. Copy "
-    "citation references exactly from citation_reference_guide."
+    "rather than preserving the previous verdict. Copy citation "
+    "references exactly from citation_reference_guide, or when "
+    "reconciling, from the linked window candidates."
 )
 
 OBSERVATION_SCHEMA: dict[str, Any] = {

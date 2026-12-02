@@ -303,7 +303,10 @@ class DetectorEvidenceReview(TaxonomyEvidenceReview):
                 int(receipt.get("end") or 0) > int(receipt.get("start") or 0)
                 for receipt in self.resource_reads
             )
-            or self.artifact_accesses
+            or any(
+                receipt.get("available") is True
+                for receipt in self.artifact_accesses
+            )
         )
 
     @staticmethod
@@ -521,14 +524,16 @@ class AgenticDetector:
             endpoint=provider.endpoint,
             max_turns=provider.max_turns,
         )
-        submission = review.submission
-        if submission is None:
-            raise RuntimeError("agentic detection ended without a submission")
         usage = {
             key: value
             for key, value in (session.get("usage") or {}).items()
             if isinstance(value, int)
         }
+        submission = review.submission
+        if submission is None:
+            error = RuntimeError("agentic detection ended without a submission")
+            error.__dict__.update({"usage": usage, "provider_calls": 1})
+            raise error
         receipt = {
             **submission,
             "harness": provider.harness,

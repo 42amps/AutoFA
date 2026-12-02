@@ -166,6 +166,9 @@ _ARTIFACT_FIELDS = frozenset(
         "text_error",
     }
 )
+_CANDIDATE_OUTPUT_FIELDS = frozenset(
+    {"id", "kind", "name", "content", "full_characters", "artifact_chunk"}
+)
 _RESOURCE_FIELDS = frozenset(
     {"tool_definitions", "prompt_messages", "prompt_summaries", "relations"}
 )
@@ -345,9 +348,12 @@ def _project_observation(observation: dict[str, Any]) -> dict[str, Any]:
     resources = observation.get("trace_resources")
     if isinstance(resources, dict):
         projected["trace_resources"] = _project_resources(resources)
-    patches = _candidate_items(observation.get("outcome_evidence"))
+    patches = _candidate_output_artifacts(
+        observation.get("candidate_output_artifacts")
+    )
+    patches.extend(_candidate_items(observation.get("outcome_evidence")))
     if patches:
-        projected["candidate_output_artifacts"] = patches
+        projected["candidate_output_artifacts"] = _unique_candidate_outputs(patches)
     return projected
 
 
@@ -369,9 +375,10 @@ def _project_window(window: dict[str, Any]) -> dict[str, Any]:
     for field in ("task", "task_input", "terminal_state"):
         if field in window:
             projected[field] = deepcopy(window[field])
-    patches = _candidate_items(window.get("outcome_evidence"))
+    patches = _candidate_output_artifacts(window.get("candidate_output_artifacts"))
+    patches.extend(_candidate_items(window.get("outcome_evidence")))
     if patches:
-        projected["candidate_output_artifacts"] = patches
+        projected["candidate_output_artifacts"] = _unique_candidate_outputs(patches)
     return projected
 
 
@@ -459,7 +466,7 @@ def _candidate_items(value: Any) -> list[dict[str, Any]]:
         return []
     projected = []
     for item in items:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or _evaluation_record(item):
             continue
         name = str(item.get("id") or "")
         kind = str(item.get("kind") or "")
@@ -485,9 +492,42 @@ def _candidate_items(value: Any) -> list[dict[str, Any]]:
     return projected
 
 
+def _candidate_output_artifacts(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [
+        {
+            key: deepcopy(item)
+            for key, item in artifact.items()
+            if _key(key) in _CANDIDATE_OUTPUT_FIELDS
+        }
+        for artifact in value
+        if isinstance(artifact, dict)
+    ]
+
+
+def _unique_candidate_outputs(
+    artifacts: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for artifact in artifacts:
+        identity = json.dumps(
+            artifact, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        if identity not in seen:
+            seen.add(identity)
+            unique.append(artifact)
+    return unique
+
+
 def _project_resources(resources: dict[str, Any]) -> dict[str, Any]:
     return {
-        key: _visible_value(value)
+        key: (
+            _visible_value(value)
+            if _key(key) == "tool_definitions"
+            else _safe_metadata(value)
+        )
         for key, value in resources.items()
         if _key(key) in _RESOURCE_FIELDS
     }
@@ -585,18 +625,6 @@ def _project_candidate_artifact(artifact: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _safe_metadata(value: Any) -> Any:
-    if isinstance(value, list):
-        return [_safe_metadata(item) for item in value if not _evaluation_record(item)]
-    if not isinstance(value, dict):
-        return deepcopy(value)
-    return {
-        key: _safe_metadata(child)
-        for key, child in value.items()
-        if _key(key) not in _DENIED_KEYS and not _evaluation_record(child)
-    }
-
-
 def _visible_value(value: Any) -> Any:
     if isinstance(value, list):
         return [_visible_value(item) for item in value if not _evaluation_record(item)]
@@ -606,6 +634,18 @@ def _visible_value(value: Any) -> Any:
         key: _visible_value(child)
         for key, child in value.items()
         if not _evaluation_record(child)
+    }
+
+
+def _safe_metadata(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_safe_metadata(item) for item in value if not _evaluation_record(item)]
+    if not isinstance(value, dict):
+        return deepcopy(value)
+    return {
+        key: _safe_metadata(child)
+        for key, child in value.items()
+        if _key(key) not in _DENIED_KEYS and not _evaluation_record(child)
     }
 
 

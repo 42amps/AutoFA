@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import asdict, dataclass
@@ -50,6 +51,7 @@ DetectionVerdict = Literal["observed", "not_observed", "insufficient_evidence"]
 _VERDICTS = ("observed", "not_observed", "insufficient_evidence")
 _EVIDENCE_SUPPORT = ("complete", "partial", "insufficient")
 _CRITERION_STATUSES = ("supported", "refuted", "unknown")
+_TERMINAL_CRITERION_IDS = frozenset({"retained"})
 
 
 class DetectorReviewError(RuntimeError):
@@ -257,6 +259,14 @@ def _judge_windows(
             isinstance(outcome, (dict, DetectorReviewError))
             for outcome in outcomes
         ):
+            for outcome in outcomes:
+                if isinstance(outcome, Exception) and outcome is not first_exception:
+                    _attach_pass_accounting(
+                        first_exception,
+                        usage=getattr(outcome, "usage", {}) or {},
+                        provider_calls=int(getattr(outcome, "provider_calls", 0) or 0),
+                        asset_evidence=list(getattr(outcome, "asset_evidence", []) or []),
+                    )
             raise first_exception
         error = DetectorReviewError(
             f"detector window failed: {first_exception}",
@@ -268,6 +278,27 @@ def _judge_windows(
         _retain_failed_window_receipts(first_error, outcomes)
         raise first_error
     return [outcome for outcome in outcomes if isinstance(outcome, dict)]
+
+
+def _attach_pass_accounting(
+    exc: BaseException,
+    *,
+    usage: Mapping[str, int],
+    provider_calls: int,
+    asset_evidence: Sequence[dict[str, Any]],
+) -> None:
+    merged_usage: Counter[str] = Counter(getattr(exc, "usage", {}) or {})
+    merged_usage.update(usage)
+    merged_calls = int(getattr(exc, "provider_calls", 0) or 0) + int(provider_calls)
+    merged_assets = list(asset_evidence) + list(getattr(exc, "asset_evidence", []) or [])
+    if merged_calls or merged_usage or merged_assets:
+        exc.__dict__.update(
+            {
+                "usage": dict(merged_usage),
+                "provider_calls": merged_calls,
+                "asset_evidence": merged_assets,
+            }
+        )
 
 
 def _retain_failed_window_receipts(
@@ -953,12 +984,22 @@ class Detector:
         total_provider_calls = 0
         evaluation_state = state
         for validation_attempt in range(2):
-            response, asset_evidence, provider_calls = evaluate_with_artifacts(
-                self.provider,
-                state=evaluation_state,
-                questions=questions,
-                artifact_source=artifact_source,
-            )
+            try:
+                response, asset_evidence, provider_calls = evaluate_with_artifacts(
+                    self.provider,
+                    state=evaluation_state,
+                    questions=questions,
+                    artifact_source=artifact_source,
+                )
+            except ProviderError as exc:
+                if total_provider_calls or usage or all_asset_evidence:
+                    _attach_pass_accounting(
+                        exc,
+                        usage=usage,
+                        provider_calls=total_provider_calls,
+                        asset_evidence=all_asset_evidence,
+                    )
+                raise
             usage.update(response.usage)
             all_asset_evidence.extend(asset_evidence)
             total_provider_calls += provider_calls
@@ -990,12 +1031,11 @@ class Detector:
                 validate_evidence_references({"citations": citations}, state)
             except ProviderError as exc:
                 if validation_attempt:
-                    exc.__dict__.update(
-                        {
-                            "usage": dict(usage),
-                            "provider_calls": total_provider_calls,
-                            "asset_evidence": all_asset_evidence,
-                        }
+                    _attach_pass_accounting(
+                        exc,
+                        usage=usage,
+                        provider_calls=total_provider_calls,
+                        asset_evidence=all_asset_evidence,
                     )
                     raise
                 evaluation_state = {
@@ -1187,13 +1227,18 @@ class Detector:
                     citations=citations,
                     source_candidate_ids=source_candidate_ids,
                     source_candidates=source_candidates,
+                    reject_later_refutations=(
+                        criterion_id in _TERMINAL_CRITERION_IDS
+                    ),
                 )
             elif citations:
-                linked = _source_citation_identities(
-                    source_candidate_ids,
-                    source_candidates,
-                    criterion_id=str(criterion_id),
-                    status="refuted" if status == "refuted" else None,
+                linked = set(
+                    _source_citation_positions(
+                        source_candidate_ids,
+                        source_candidates,
+                        criterion_id=str(criterion_id),
+                        status="refuted" if status == "refuted" else None,
+                    )
                 )
                 unlinked = [
                     citation
@@ -1262,13 +1307,13 @@ def _reconciliation_context(
     return context
 
 
-def _source_candidates(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _source_candidates(state: dict[str, Any]) -> dict[str, tuple[int, dict[str, Any]]]:
     groups = state.get("window_candidates")
     if not isinstance(groups, list):
         return {}
     return {
-        source_id: candidate
-        for group in groups
+        source_id: (window_index, candidate)
+        for window_index, group in enumerate(groups)
         if isinstance(group, dict)
         for candidate in group.get("candidates") or []
         if isinstance(candidate, dict)
@@ -1277,23 +1322,45 @@ def _source_candidates(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def _source_citation_identities(
+def _citation_event_index(citation: dict[str, Any]) -> int | None:
+    event_ref = citation.get("event_ref")
+    return event_ref if type(event_ref) is int else None
+
+
+def _witness_is_after(
+    support: tuple[int, int | None],
+    refute: tuple[int, int | None],
+) -> bool:
+    support_window, support_event = support
+    refute_window, refute_event = refute
+    if support_event is not None and refute_event is not None:
+        return (support_event, support_window) > (refute_event, refute_window)
+    return support_window > refute_window
+
+
+def _source_citation_positions(
     source_candidate_ids: list[str],
-    source_candidates: dict[str, dict[str, Any]],
+    source_candidates: dict[str, tuple[int, dict[str, Any]]],
     *,
     criterion_id: str | None = None,
     status: str | None = None,
-) -> set[str]:
-    return {
-        _citation_identity(citation)
-        for source_id in source_candidate_ids
-        for criterion in source_candidates[source_id].get("criteria") or []
-        if isinstance(criterion, dict)
-        and (criterion_id is None or criterion.get("criterion_id") == criterion_id)
-        and (status is None or criterion.get("status") == status)
-        for citation in criterion.get("citations") or []
-        if isinstance(citation, dict)
-    }
+) -> dict[str, list[tuple[int, int | None]]]:
+    positions: dict[str, list[tuple[int, int | None]]] = {}
+    for source_id in source_candidate_ids:
+        window_index, candidate = source_candidates[source_id]
+        for criterion in candidate.get("criteria") or []:
+            if not isinstance(criterion, dict):
+                continue
+            if criterion_id is not None and criterion.get("criterion_id") != criterion_id:
+                continue
+            if status is not None and criterion.get("status") != status:
+                continue
+            for citation in criterion.get("citations") or []:
+                if isinstance(citation, dict):
+                    positions.setdefault(_citation_identity(citation), []).append(
+                        (window_index, _citation_event_index(citation))
+                    )
+    return positions
 
 
 def _validate_source_witnesses(
@@ -1302,26 +1369,49 @@ def _validate_source_witnesses(
     criterion_id: str,
     citations: list[dict[str, Any]],
     source_candidate_ids: list[str],
-    source_candidates: dict[str, dict[str, Any]],
+    source_candidates: dict[str, tuple[int, dict[str, Any]]],
+    reject_later_refutations: bool,
 ) -> None:
-    source_citations = _source_citation_identities(
+    supported_positions = _source_citation_positions(
         source_candidate_ids,
         source_candidates,
         criterion_id=criterion_id,
         status="supported",
     )
-    if not source_citations:
+    if not supported_positions:
         raise ProviderError(
             f"reconciled candidate {candidate_id!r} criterion {criterion_id!r} "
             "has no linked source witness"
         )
     if any(
-        _citation_identity(citation) not in source_citations
+        _citation_identity(citation) not in supported_positions
         for citation in citations
     ):
         raise ProviderError(
             f"reconciled candidate {candidate_id!r} criterion {criterion_id!r} "
             "cites evidence outside its linked source witnesses"
+        )
+    refuted_positions = [
+        position
+        for items in _source_citation_positions(
+            source_candidate_ids,
+            source_candidates,
+            criterion_id=criterion_id,
+            status="refuted",
+        ).values()
+        for position in items
+    ]
+    if reject_later_refutations and refuted_positions and not any(
+        all(
+            _witness_is_after(support_position, refute_position)
+            for refute_position in refuted_positions
+        )
+        for citation in citations
+        for support_position in supported_positions[_citation_identity(citation)]
+    ):
+        raise ProviderError(
+            f"reconciled candidate {candidate_id!r} criterion {criterion_id!r} "
+            "cannot override a later refuting source witness"
         )
 
 

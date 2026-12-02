@@ -275,6 +275,53 @@ def test_taxonomy_leaf_binding_records_public_metadata(tmp_path: Path) -> None:
     assert (rubric.leaf_id, rubric.leaf_code, rubric.leaf_label) == ("one", "ONE", "One")
 
 
+def test_markdown_leaf_metadata_handles_code_less_and_unbound_leaves(
+    tmp_path: Path,
+) -> None:
+    taxonomy = Taxonomy.from_dict(
+        {
+            "id": "test.code-less",
+            "name": "code-less",
+            "version": "2026.1",
+            "root": {
+                "id": "root",
+                "label": "Root",
+                "description": "Root",
+                "children": [
+                    {
+                        "id": "leaf",
+                        "label": "Leaf",
+                        "description": "Criterion",
+                    },
+                    {
+                        "id": "other",
+                        "label": "Other",
+                        "description": "Alternative",
+                    },
+                ],
+            },
+        }
+    )
+    bound_path = _write(
+        tmp_path / "bound-code-less.md",
+        "---\nversion: v1\nleaf: leaf\n---\nBound body",
+    )
+    unbound_path = _write(
+        tmp_path / "unbound.md",
+        "---\nversion: v1\n---\nUnbound body",
+    )
+
+    bound = DetectorRubric.from_markdown(bound_path, taxonomy=taxonomy)
+    unbound = DetectorRubric.from_markdown(unbound_path, leaf="explicit-leaf")
+
+    assert (bound.leaf_id, bound.leaf_code, bound.leaf_label) == (
+        "leaf",
+        "leaf",
+        "Leaf",
+    )
+    assert unbound.leaf_id == "explicit-leaf"
+
+
 def test_available_taxonomy_does_not_bind_a_standalone_rubric(tmp_path: Path) -> None:
     path = _write(
         tmp_path / "standalone.md",

@@ -97,12 +97,33 @@ def detect_prepared(
         row["detection_latency_ms"] = round((time.perf_counter() - started) * 1000)
     except Exception as exc:  # noqa: BLE001 - one detector must not abort the batch
         cause = exc.__cause__ if isinstance(exc, DetectorReviewError) else None
+        error_analysis: dict[str, Any] = (
+            exc.analysis
+            if isinstance(exc, DetectorReviewError)
+            else {
+                **(
+                    {"provider_calls": int(getattr(exc, "provider_calls", 0) or 0)}
+                    if getattr(exc, "provider_calls", None)
+                    else {}
+                ),
+                **(
+                    {"usage": dict(getattr(exc, "usage", {}) or {})}
+                    if getattr(exc, "usage", None)
+                    else {}
+                ),
+                **(
+                    {"asset_evidence": list(getattr(exc, "asset_evidence", []) or [])}
+                    if getattr(exc, "asset_evidence", None)
+                    else {}
+                ),
+            }
+        )
         return {
             **row,
             "status": "error",
             "analysis": {
                 **identity_analysis,
-                **(exc.analysis if isinstance(exc, DetectorReviewError) else {}),
+                **error_analysis,
             },
             "error_type": type(cause or exc).__name__,
             "error": str(exc),

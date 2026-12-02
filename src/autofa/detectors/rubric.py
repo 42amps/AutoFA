@@ -288,6 +288,13 @@ class DetectorRubric:
         if "leaf" in metadata:
             frontmatter_leaf = _nonblank_string(frontmatter_leaf, "rubric leaf")
         bound_leaf = _bind_leaf(taxonomy, leaf, frontmatter_leaf)
+        unbound_leaf_id = (
+            frontmatter_leaf
+            if frontmatter_leaf is not None
+            else leaf
+            if isinstance(leaf, str)
+            else None
+        )
         taxonomy_sha256 = (
             taxonomy.content_sha256
             if taxonomy is not None and bound_leaf is not None
@@ -303,8 +310,12 @@ class DetectorRubric:
             criteria=criteria,
             subtypes=subtypes,
             taxonomy_sha256=taxonomy_sha256,
-            leaf_id=bound_leaf.id if bound_leaf is not None else frontmatter_leaf,
-            leaf_code=bound_leaf.code if bound_leaf is not None else None,
+            leaf_id=bound_leaf.id if bound_leaf is not None else unbound_leaf_id,
+            leaf_code=(
+                bound_leaf.code or bound_leaf.id
+                if bound_leaf is not None
+                else None
+            ),
             leaf_label=bound_leaf.label if bound_leaf is not None else None,
             source=str(source),
         )

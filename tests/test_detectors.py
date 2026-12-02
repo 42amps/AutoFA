@@ -921,8 +921,91 @@ def test_agentic_detector_rejects_contradictory_verdicts_and_missing_submission(
             )
         return {}
 
-    with pytest.raises(RuntimeError, match="without a submission"):
+    with pytest.raises(RuntimeError, match="without a submission") as caught:
         _agentic_detector(runner).detect(_incident())
+    assert getattr(caught.value, "provider_calls", 0) == 1
+    assert getattr(caught.value, "usage", None) == {}
+
+
+def test_agentic_missing_submission_retains_session_usage_in_review_error() -> None:
+    taxonomy = _taxonomy()
+    rubric = DetectorRubric.from_taxonomy(taxonomy, resolve_leaf(taxonomy, "ONE"))
+
+    def runner(**_kwargs: Any) -> dict[str, Any]:
+        return {"usage": {"input_tokens": 7, "output_tokens": 3}}
+
+    reviewer = _agentic_detector(runner)
+    detector = Detector(
+        taxonomy,
+        _Provider({"ONE": "observed"}),
+        rubric,
+        second_pass="agentic",
+        agentic_reviewer=reviewer,
+    )
+
+    with pytest.raises(DetectorReviewError, match="without a submission") as caught:
+        detector.detect(_incident())
+
+    assert caught.value.analysis["provider_calls"] == 2
+    assert caught.value.analysis["usage"] == {"input_tokens": 8, "output_tokens": 3}
+    assert caught.value.analysis["review_status"] == "review_failed"
+
+
+def test_agentic_unavailable_artifact_does_not_satisfy_not_observed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autofa import trace
+
+    artifact_source = {
+        "trace": {
+            "execution": {
+                "artifacts": [
+                    {
+                        "artifact_idx": 0,
+                        "name": "model.patch",
+                        "kind": "text",
+                        "role": "output",
+                    }
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(
+        trace,
+        "artifact",
+        lambda _source, artifact_idx: {
+            "artifact_idx": artifact_idx,
+            "name": "model.patch",
+            "status": "unavailable",
+            "reason": "missing file",
+        },
+    )
+
+    def runner(**kwargs: Any) -> dict[str, Any]:
+        review = kwargs["review"]
+        tools = _tools(review)
+        tools["inspect_artifact"](artifact_idx=0)
+        assert review.artifact_accesses[0]["available"] is False
+        with pytest.raises(ValueError, match="inspected evidence"):
+            tools["submit_detection"](
+                verdict="not_observed",
+                rationale="artifact unavailable",
+                evidence_support="complete",
+                citation_ids=[],
+            )
+        tools["read_evidence"](field="incident")
+        tools["submit_detection"](
+            verdict="not_observed",
+            rationale="inspected incident",
+            evidence_support="complete",
+            citation_ids=[],
+        )
+        return {}
+
+    result = _agentic_detector(runner).detect(
+        _incident(), artifact_source=artifact_source
+    )
+    assert result.verdict == "not_observed"
 
 
 def test_agentic_criteria_negatives_require_reads_and_respect_refutation() -> None:
@@ -1355,10 +1438,12 @@ def test_detection_interrupt_cancels_running_judge_work(
 
     def process(*_args: Any) -> list[Any]:
         started.set()
+        deadline = time.monotonic() + 2
         try:
-            while True:
+            while time.monotonic() < deadline:
                 check_cancelled()
                 time.sleep(0.001)
+            raise RuntimeError("test worker was not cancelled")
         except asyncio.CancelledError:
             stopped.set()
             raise

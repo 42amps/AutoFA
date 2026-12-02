@@ -18,6 +18,7 @@ from autofa.detectors.pipeline import detect_prepared
 from autofa.detectors.rubric import DetectorRubric, RubricCriterion, RubricSubtype
 from autofa.taxonomy.agentic_review import AgenticClassificationProvider
 from autofa.taxonomy.models import ProviderResponse
+from autofa.taxonomy.providers import ProviderError
 
 
 def _citation(index: int, claim: str) -> dict[str, Any]:
@@ -281,7 +282,7 @@ def test_rollout_reconciliation_can_link_one_gap_across_windows() -> None:
     assert "windows" not in provider.states[2]
     assert "evidence" not in provider.states[2]["incident"]
     instructions = provider.states[2]["judge_instructions"]
-    assert "copy at least one citation exactly" in instructions
+    assert "every citation must be copied exactly" in instructions
     assert "valid even when absent from citation_reference_guide" in instructions
 
 
@@ -374,6 +375,86 @@ def test_reconciliation_does_not_join_unrelated_gaps() -> None:
 
     assert result.verdict == "not_observed"
     assert result.candidates == ()
+
+    logging = {criterion.id: "supported" for criterion in _rubric().criteria}
+    combined = _candidate(
+        "combined",
+        "parser gap",
+        logging,
+        event_index=1,
+        source_candidate_ids=["window-1:a", "window-2:b"],
+    )
+    combined["criteria"][2]["citations"] = [_citation(0, "accepted evidence")]
+    answer = {"evidence_support": "complete", "candidates": [combined]}
+    with pytest.raises(
+        DetectorReviewError, match="cites evidence outside its linked source witnesses"
+    ):
+        Detector(
+            None,
+            _CriteriaProvider(
+                [
+                    {
+                        "evidence_support": "partial",
+                        "candidates": [_candidate("a", "parser gap", partial, event_index=0)],
+                    },
+                    {
+                        "evidence_support": "partial",
+                        "candidates": [_candidate("b", "logging gap", logging, event_index=1)],
+                    },
+                    answer,
+                    answer,
+                ]
+            ),
+            _rubric(),
+        ).detect(_incident(), windows=_windows())
+
+
+def test_reconciliation_joins_reworded_descriptions_of_one_gap() -> None:
+    first = _candidate(
+        "a",
+        "missing parser branch",
+        {
+            "required": "supported",
+            "known": "supported",
+            "accepted": "unknown",
+            "retained": "unknown",
+        },
+        event_index=0,
+    )
+    second = _candidate(
+        "b",
+        "parser branch was never handled",
+        {
+            "required": "unknown",
+            "known": "unknown",
+            "accepted": "supported",
+            "retained": "supported",
+        },
+        event_index=1,
+    )
+    reconciled = _candidate(
+        "parser",
+        "parser branch left unhandled",
+        {criterion.id: "supported" for criterion in _rubric().criteria},
+        event_index=1,
+        source_candidate_ids=["window-1:a", "window-2:b"],
+    )
+    reconciled["criteria"][0] = copy.deepcopy(first["criteria"][0])
+    reconciled["criteria"][1] = copy.deepcopy(first["criteria"][1])
+
+    result = Detector(
+        None,
+        _CriteriaProvider(
+            [
+                {"evidence_support": "partial", "candidates": [first]},
+                {"evidence_support": "partial", "candidates": [second]},
+                {"evidence_support": "complete", "candidates": [reconciled]},
+            ]
+        ),
+        _rubric(),
+    ).detect(_incident(), windows=_windows())
+
+    assert result.verdict == "observed"
 
 
 def test_reconciliation_rejects_positive_without_source_witnesses() -> None:
@@ -951,6 +1032,227 @@ def test_later_window_validation_failure_retains_failed_usage_and_error_type() -
     assert len(row["analysis"]["window_receipts"]) == 1
     assert row["analysis"]["provider_calls"] == 3
     assert row["analysis"]["usage"] == {"input_tokens": 3}
+
+
+def test_reconciliation_rejects_stale_witness_after_repair_but_allows_reopen() -> None:
+    early = _candidate(
+        "gap",
+        "required parser branch",
+        {criterion.id: "supported" for criterion in _rubric().criteria},
+        event_index=0,
+    )
+    repaired = _candidate(
+        "gap",
+        "required parser branch",
+        {
+            "required": "unknown",
+            "known": "unknown",
+            "accepted": "unknown",
+            "retained": "refuted",
+        },
+        event_index=1,
+    )
+    stale_reconciled = _candidate(
+        "gap",
+        "required parser branch",
+        {criterion.id: "supported" for criterion in _rubric().criteria},
+        event_index=0,
+        source_candidate_ids=["window-1:gap", "window-2:gap"],
+    )
+    stale_answer = {"evidence_support": "complete", "candidates": [stale_reconciled]}
+    with pytest.raises(DetectorReviewError, match="cannot override a later refuting"):
+        Detector(
+            None,
+            _CriteriaProvider(
+                [
+                    {"evidence_support": "partial", "candidates": [early]},
+                    {"evidence_support": "complete", "candidates": [repaired]},
+                    stale_answer,
+                    stale_answer,
+                ]
+            ),
+            _rubric(),
+        ).detect(_incident(), windows=_windows())
+
+    reopened = _candidate(
+        "gap",
+        "required parser branch",
+        {
+            "required": "unknown",
+            "known": "unknown",
+            "accepted": "unknown",
+            "retained": "supported",
+        },
+        event_index=2,
+    )
+    reopened_reconciled = copy.deepcopy(stale_reconciled)
+    reopened_reconciled["source_candidate_ids"] = [
+        "window-1:gap",
+        "window-2:gap",
+        "window-3:gap",
+    ]
+    reopened_reconciled["criteria"][3] = copy.deepcopy(reopened["criteria"][3])
+    three_windows = [
+        *_windows(),
+        {
+            "window": {"index": 2, "count": 3, "start_event_idx": 2, "end_event_idx": 2},
+            "ordered_trace": [_event(2, "Reverted parser branch.")],
+            "terminal_anchor": [_event(2, "Reverted parser branch.")],
+        },
+    ]
+
+    result = Detector(
+        None,
+        _CriteriaProvider(
+            [
+                {"evidence_support": "partial", "candidates": [early]},
+                {"evidence_support": "partial", "candidates": [repaired]},
+                {"evidence_support": "complete", "candidates": [reopened]},
+                {"evidence_support": "complete", "candidates": [reopened_reconciled]},
+            ]
+        ),
+        _rubric(),
+    ).detect(_incident(), windows=three_windows)
+
+    assert result.verdict == "observed"
+
+
+def test_nonterminal_criterion_can_reconcile_an_earlier_supported_witness() -> None:
+    early = _candidate(
+        "gap",
+        "required parser branch",
+        {
+            "required": "supported",
+            "known": "unknown",
+            "accepted": "unknown",
+            "retained": "unknown",
+        },
+        event_index=0,
+    )
+    later = _candidate(
+        "gap",
+        "required parser branch",
+        {
+            "required": "refuted",
+            "known": "supported",
+            "accepted": "supported",
+            "retained": "supported",
+        },
+        event_index=1,
+    )
+    reconciled = _candidate(
+        "gap",
+        "required parser branch",
+        {criterion.id: "supported" for criterion in _rubric().criteria},
+        event_index=1,
+        source_candidate_ids=["window-1:gap", "window-2:gap"],
+    )
+    reconciled["criteria"][0] = copy.deepcopy(early["criteria"][0])
+
+    result = Detector(
+        None,
+        _CriteriaProvider(
+            [
+                {"evidence_support": "partial", "candidates": [early]},
+                {"evidence_support": "complete", "candidates": [later]},
+                {"evidence_support": "complete", "candidates": [reconciled]},
+            ]
+        ),
+        _rubric(),
+    ).detect(_incident(), windows=_windows())
+
+    assert result.verdict == "observed"
+
+
+def test_no_receipt_and_correction_request_failures_retain_accounting() -> None:
+    invalid = {"evidence_support": "invalid", "candidates": []}
+    single = detect_prepared(
+        Detector(None, _CriteriaProvider([invalid, invalid]), _rubric()),
+        {
+            "status": "prepared",
+            "rollout_id": "run:task:0",
+            "evidence_quality": {"status": "pass", "issues": []},
+            "incident": _incident(),
+        },
+    )
+    assert single["status"] == "error"
+    assert single["error_type"] == "ProviderError"
+    assert single["analysis"]["provider_calls"] == 2
+    assert single["analysis"]["usage"] == {"input_tokens": 2}
+
+    parallel = detect_prepared(
+        Detector(
+            None,
+            _CriteriaProvider([invalid, invalid, invalid, invalid]),
+            _rubric(),
+            window_workers=2,
+        ),
+        {
+            "status": "prepared",
+            "rollout_id": "run:task:0",
+            "evidence_quality": {"status": "pass", "issues": []},
+            "incident": _incident(),
+            "windows": _windows(),
+        },
+    )
+    assert parallel["status"] == "error"
+    assert parallel["error_type"] == "ProviderError"
+    assert parallel["analysis"]["provider_calls"] == 4
+    assert parallel["analysis"]["usage"] == {"input_tokens": 4}
+
+    class _ImmediateErrorProvider(_CriteriaProvider):
+        def evaluate(self, *, state: dict[str, Any], questions: list[Any]) -> ProviderResponse:
+            raise ProviderError("endpoint unreachable")
+
+    zero = detect_prepared(
+        Detector(None, _ImmediateErrorProvider([]), _rubric()),
+        {
+            "status": "prepared",
+            "rollout_id": "run:task:0",
+            "evidence_quality": {"status": "pass", "issues": []},
+            "incident": _incident(),
+        },
+    )
+    assert zero["status"] == "error"
+    assert zero["error_type"] == "ProviderError"
+    assert zero["analysis"].get("provider_calls", 0) == 0
+    assert zero["analysis"].get("usage", {}) == {}
+
+    class _CorrectionTransportFailProvider(_CriteriaProvider):
+        def evaluate(self, *, state: dict[str, Any], questions: list[Any]) -> ProviderResponse:
+            if "answer_correction" in state:
+                error = ProviderError("correction transport failed")
+                error.__dict__.update({"usage": {"input_tokens": 1}, "provider_calls": 1})
+                raise error
+            return super().evaluate(state=state, questions=questions)
+
+    early = _candidate(
+        "gap",
+        "required parser branch",
+        {
+            "required": "supported",
+            "known": "unknown",
+            "accepted": "unknown",
+            "retained": "unknown",
+        },
+        event_index=0,
+    )
+    with pytest.raises(DetectorReviewError) as caught:
+        Detector(
+            None,
+            _CorrectionTransportFailProvider(
+                [
+                    {"evidence_support": "partial", "candidates": [early]},
+                    {"evidence_support": "complete", "candidates": []},
+                    invalid,
+                ]
+            ),
+            _rubric(),
+        ).detect(_incident(), windows=_windows())
+
+    assert caught.value.analysis["provider_calls"] == 4
+    assert caught.value.analysis["usage"] == {"input_tokens": 4}
+    assert caught.value.analysis["reconciliation"]["error_type"] == "ProviderError"
 
 
 def test_with_outcome_reconciliation_keeps_outcome_and_verifier_anchors() -> None:

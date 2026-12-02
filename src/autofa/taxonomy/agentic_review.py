@@ -1080,6 +1080,7 @@ class TaxonomyEvidenceReview:
         receipt = {
             "artifact_idx": artifact_idx,
             "page": page,
+            "available": evidence.get("status") == "available",
             "fingerprint": self._artifact_fingerprint(evidence),
         }
         previous = next(

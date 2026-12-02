@@ -66,6 +66,7 @@ from .record import (
     DetectionIdentity,
     append_detection,
     completed_detection_identities,
+    detection_output_lock,
     detection_record,
     read_detections,
     summarize_detections,
@@ -234,18 +235,19 @@ def detect_main(argv: Sequence[str] | None = None, *, config: Any | None = None)
             for rubric in rubrics
         ]
         destination = _output_path(args.output, args.run, cohort)
-        previous = _previous_records(destination, resume=args.resume)
-        save_cohort(cohort)
-        prepared_data = prepare_data(cohort, api=api, activity=print)
-        return _run_detection(
-            args,
-            cohort,
-            prepared_data.reference_data,
-            api,
-            detectors,
-            destination,
-            previous,
-        )
+        with detection_output_lock(destination):
+            previous = _previous_records(destination, resume=args.resume)
+            save_cohort(cohort)
+            prepared_data = prepare_data(cohort, api=api, activity=print)
+            return _run_detection(
+                args,
+                cohort,
+                prepared_data.reference_data,
+                api,
+                detectors,
+                destination,
+                previous,
+            )
     except (OSError, RuntimeError, TaxonomyError, ValueError) as exc:
         print(f"autofa detect: {exc}", file=sys.stderr)
         return 2

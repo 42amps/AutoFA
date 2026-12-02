@@ -53,10 +53,10 @@ def window_characters_for(max_input_tokens: int) -> int:
 
 def model_input_limit(entry: Mapping[str, Any]) -> int | None:
     sections = [entry, entry.get("model_info"), entry.get("top_provider")]
-    for section in sections:
-        if not isinstance(section, Mapping):
-            continue
-        for field in _INPUT_LIMIT_FIELDS:
+    for field in _INPUT_LIMIT_FIELDS:
+        for section in sections:
+            if not isinstance(section, Mapping):
+                continue
             value = section.get(field)
             if type(value) is int and value > 0:
                 return value

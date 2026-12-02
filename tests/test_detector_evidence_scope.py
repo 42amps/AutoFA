@@ -21,6 +21,7 @@ from autofa.detectors.evidence import (
     project_windows,
 )
 from autofa.taxonomy.classifier import available_references
+from autofa.taxonomy.trace_digest import serialized_characters
 
 TASK = "TASK_CANARY_THAT_MUST_SURVIVE"
 FINAL = "FINAL_STATE_CANARY_THAT_MUST_SURVIVE"
@@ -333,6 +334,105 @@ def test_trace_only_recomputes_windowing_after_outcome_projection() -> None:
     assert view.incident["evidence"][0]["observation"]["candidate_output_artifacts"]
 
 
+def test_trace_only_preserves_existing_candidate_output_artifacts() -> None:
+    incident = _incident()
+    observation = incident["evidence"][0]["observation"]
+    observation.pop("outcome_evidence")
+    observation["candidate_output_artifacts"] = [
+        {
+            "id": "candidate-patch",
+            "kind": "candidate_patch",
+            "name": "model.patch",
+            "content": PATCH,
+        }
+    ]
+
+    projected = project_incident(incident, scope="trace_only")
+
+    assert projected["evidence"][0]["observation"]["candidate_output_artifacts"] == [
+        {
+            "id": "candidate-patch",
+            "kind": "candidate_patch",
+            "name": "model.patch",
+            "content": PATCH,
+        }
+    ]
+
+
+def test_trace_only_ignores_evaluator_items_named_like_candidate_patches() -> None:
+    incident = _incident()
+    incident["evidence"][0]["observation"]["outcome_evidence"] = {
+        "items": [
+            {
+                "id": "grader-patch",
+                "kind": "evaluator_result",
+                "actor": "grader",
+                "source_path": "grading/model.patch",
+                "text": "reference solution",
+            },
+            {
+                "id": "candidate-patch",
+                "kind": "candidate_patch",
+                "source_path": "rollout.artifacts/model.patch",
+                "text": PATCH,
+            },
+        ]
+    }
+
+    projected = project_incident(incident, scope="trace_only")
+
+    assert projected["evidence"][0]["observation"]["candidate_output_artifacts"] == [
+        {
+            "id": "candidate-patch",
+            "kind": "candidate_patch",
+            "name": "model.patch",
+            "content": PATCH,
+        }
+    ]
+
+
+def test_large_candidate_patch_is_chunked_into_bounded_dedicated_windows() -> None:
+    incident = _incident()
+    observation = incident["evidence"][0]["observation"]
+    observation["candidate_output_artifacts"] = [
+        {
+            "id": "candidate-patch",
+            "kind": "candidate_patch",
+            "name": "model.patch",
+            "content": "diff-line\n" * 4_000,
+        }
+    ]
+    observation.pop("outcome_evidence")
+
+    view = project_detector_evidence(
+        incident,
+        [],
+        None,
+        scope="trace_only",
+        max_serialized_characters=2_000,
+    )
+
+    patch_windows = [
+        window
+        for window in view.windows
+        if window["window"]["scope"] == "candidate_output_artifacts"
+    ]
+    assert patch_windows
+    assert all(serialized_characters(window) <= 2_000 for window in view.windows)
+    chunks = [
+        artifact
+        for window in patch_windows
+        for artifact in window["candidate_output_artifacts"]
+    ]
+    assert all("artifact_chunk" in artifact for artifact in chunks)
+    assert "".join(
+        artifact["content"]
+        for artifact in sorted(
+            chunks, key=lambda artifact: artifact["artifact_chunk"]["index"]
+        )
+    ) == "diff-line\n" * 4_000
+
+
 def test_public_projection_functions_validate_scope_and_copy() -> None:
     scope: EvidenceScope = "trace_only"
     assert project_incident(_incident(), scope=scope)["id"] == "run:task:0"
@@ -357,6 +457,51 @@ def test_trace_only_preserves_opaque_model_visible_text_previews() -> None:
         projected["evidence"][0]["observation"]["ordered_trace"][1]["text"]["value"]
         == "The agent considered a hypothetical grader check."
     )
+
+
+def test_trace_only_strips_denied_outcome_keys_from_trace_resources() -> None:
+    incident = _incident()
+    incident["evidence"][0]["observation"]["trace_resources"] = {
+        "prompt_messages": [
+            {
+                "resource_idx": 0,
+                "value": {
+                    "text": "visible prompt",
+                    "reward": 0.0,
+                    "grader": "hidden-verifier",
+                    "outcome": "failed",
+                },
+            }
+        ]
+    }
+
+    projected = project_incident(incident, scope="trace_only")
+    value = projected["evidence"][0]["observation"]["trace_resources"]["prompt_messages"][0][
+        "value"
+    ]
+
+    assert value == {"text": "visible prompt"}
+
+
+def test_trace_only_keeps_tool_schema_properties_named_like_outcomes() -> None:
+    schema = {
+        "name": "update_todo",
+        "parameters": {
+            "type": "object",
+            "properties": {"status": {"type": "string"}, "score": {"type": "number"}},
+            "required": ["status"],
+        },
+    }
+    incident = _incident()
+    incident["evidence"][0]["observation"]["trace_resources"] = {
+        "tool_definitions": [schema]
+    }
+
+    projected = project_incident(incident, scope="trace_only")
+
+    assert projected["evidence"][0]["observation"]["trace_resources"][
+        "tool_definitions"
+    ] == [schema]
 
 
 def test_trace_only_does_not_strip_task_fields_that_mention_outcome_words() -> None:
