@@ -171,6 +171,8 @@ def classify_main(  # noqa: C901
         destination = _classification_output(args.output, args.run, cohort)
         if not args.dry_run:
             _configure_logging(logs, destination)
+        if args.max_characters is not None and args.max_characters < 1:
+            raise ValueError("--window-max-chars must be at least 1")
         args._defer_judge_preflight = bool(
             args.resume and destination.is_file() or args.resume_from
         )
@@ -216,11 +218,20 @@ def classify_main(  # noqa: C901
             return 0
         if args.dry_run:
             return 0
+        methods = (
+            _pending_preflight_methods(args, work_cohort, classifier)
+            if classifier is not None
+            else set()
+        )
         if classifier is not None and args._defer_judge_preflight:
             _preflight_classifier(
                 classifier,
-                methods=_pending_preflight_methods(args, work_cohort, classifier),
+                methods=methods,
             )
+        _resolve_window_budget(
+            args,
+            classifier if "llm" in methods else None,
+        )
         save_cohort(cohort)
         _status(
             f"Selection {cohort.id}: {work_cohort.count()} rollout(s) pending",
@@ -667,8 +678,12 @@ def _taxonomy_parent_records(
         configuration = next(iter(views.values()))
     else:
         try:
-            configuration = views[judge]
-        except KeyError:
+            configuration = report.resolve_classification_judge_view(
+                rows,
+                judge,
+                include_review_failed=True,
+            )
+        except ValueError:
             raise ValueError(
                 f"judge {judge!r} was not found; available judges: {', '.join(views)}"
             ) from None
@@ -948,8 +963,8 @@ def build_classify_parser() -> argparse.ArgumentParser:
         dest="max_characters",
         metavar="N",
         type=int,
-        default=DEFAULT_JUDGEMENT_CHARACTER_BUDGET,
-        help=f"Trace chars per judge call (default {DEFAULT_JUDGEMENT_CHARACTER_BUDGET})",
+        default=None,
+        help="Trace chars per judge call (default: sized from judge model metadata)",
     )
     advanced.add_argument(
         "--agentic-max-turns",
@@ -1023,6 +1038,18 @@ def _agentic_max_turns(text: str) -> int | None:
     if value < 1:
         raise argparse.ArgumentTypeError("use a positive integer, or none")
     return value
+
+
+def _resolve_window_budget(
+    args: argparse.Namespace,
+    classifier: TaxonomyClassifier | None,
+) -> None:
+    from .judge_context import resolve_window_budget
+
+    provider = classifier.provider if classifier is not None else None
+    budget = resolve_window_budget(args.max_characters, provider)
+    args.max_characters = budget.characters
+    _status(budget.describe())
 
 
 def _classifier(
@@ -1349,11 +1376,13 @@ def _cached_evidence(
     source_identities: dict[str, str],
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Split rollouts into usable cached evidence and the reason each other one is missing."""
+    max_characters = _max_characters(args)
+    cache_root = _evidence_cache_root(args.evidence_cache, max_characters)
     reward_filters = parse_reward_filters(args.reward or ["<=0"])
     cached: list[dict[str, Any]] = []
     missing: dict[str, str] = {}
     for rollout_id in rollout_ids:
-        path = _cache_path(args.evidence_cache, rollout_id)
+        path = _cache_path(cache_root, rollout_id)
         if not path.is_file():
             missing[rollout_id] = "not in the evidence cache"
             continue
@@ -1361,7 +1390,7 @@ def _cached_evidence(
             prepared = _load_cache(
                 path,
                 rollout_id=rollout_id,
-                max_characters=args.max_characters,
+                max_characters=max_characters,
                 source_identity_sha256=source_identities.get(rollout_id.split(":", 1)[0]),
             )
         except (OSError, ValueError) as exc:
@@ -1406,6 +1435,8 @@ def _classify_results_from_cache(
     args: argparse.Namespace, logs: ExitStack, *, config: Any | None = None,
 ) -> int:
     """Review saved results from cached evidence when their saved selection is unavailable."""
+    if args.max_characters is not None and args.max_characters < 1:
+        raise ValueError("--window-max-chars must be at least 1")
     destination = _classification_output(args.output, args.run, None)
     if not args.dry_run:
         _configure_logging(logs, destination)
@@ -1431,6 +1462,11 @@ def _classify_results_from_cache(
     ]
     if args.limit > 0:
         rollout_ids = rollout_ids[: args.limit]
+    if not args.dry_run and rollout_ids:
+        _resolve_window_budget(
+            args,
+            classifier if classifier is not None and classifier.second_pass == "llm" else None,
+        )
     cached, missing = _cached_evidence(args, rollout_ids, {})
     for rollout_id, reason in missing.items():
         _status(f"warning: skipped {rollout_id}: {reason}", level=logging.WARNING)
@@ -1650,15 +1686,21 @@ def _prepare_dataset_item(
 ) -> dict[str, Any]:
     rollout_id = _item_rollout_id(item, run_id)
     source_sha256 = _json_sha256({"source": source_identity, "row": item})
+    max_characters = _max_characters(args)
     cache_path = (
-        _cache_path(args.evidence_cache, rollout_id) if args.evidence_cache else None
+        _cache_path(
+            _evidence_cache_root(args.evidence_cache, max_characters),
+            rollout_id,
+        )
+        if args.evidence_cache
+        else None
     )
     if cache_path is not None and cache_path.is_file():
         try:
             cached = _load_cache(
                 cache_path,
                 rollout_id=rollout_id,
-                max_characters=args.max_characters,
+                max_characters=max_characters,
                 source_sha256=source_sha256,
             )
             reward_filters = parse_reward_filters(args.reward or ["<=0"])
@@ -1675,7 +1717,7 @@ def _prepare_dataset_item(
         item,
         source,
         run_id=run_id,
-        max_serialized_characters=args.max_characters,
+        max_serialized_characters=max_characters,
     )
     prepared["source_sha256"] = source_sha256
     prepared["source_identity_sha256"] = source_identity
@@ -1951,6 +1993,17 @@ def _consume_futures(
 def _print_progress(index: int, row: dict[str, Any]) -> None:
     detail = f" {row['error_type']}: {row['error']}" if row.get("error") else ""
     _status(f"[{index}] {row['status']} {row['rollout_id']}{detail}", flush=True)
+
+
+def _max_characters(args: argparse.Namespace) -> int:
+    value = getattr(args, "max_characters", None)
+    return DEFAULT_JUDGEMENT_CHARACTER_BUDGET if value is None else int(value)
+
+
+def _evidence_cache_root(root: Path, max_characters: int) -> Path:
+    if max_characters == DEFAULT_JUDGEMENT_CHARACTER_BUDGET:
+        return root
+    return root / f"window-{max_characters}"
 
 
 def _cache_path(root: Path, rollout_id: str) -> Path:

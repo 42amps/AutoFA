@@ -747,6 +747,13 @@ def _judge_details(
                         if item.get("judge_max_tokens") is not None
                     }
                 ),
+                "window_max_characters": sorted(
+                    {
+                        str(item["window_max_characters"])
+                        for item in items
+                        if item.get("window_max_characters") is not None
+                    }
+                ),
                 "first_pass": sorted(
                     {
                         str(item["first_pass_method"])
@@ -881,7 +888,14 @@ def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
     first_pass_receipts = (
         first_pass_receipts if isinstance(first_pass_receipts, dict) else {}
     )
+    first_pass_method = _first_pass_method(row)
     second_pass_method = _second_pass_method(row)
+    digest_budget = row.get("digest_budget")
+    digest_budget = digest_budget if isinstance(digest_budget, dict) else {}
+    window_max_characters = (
+        digest_budget.get("target_serialized_characters")
+        or digest_budget.get("max_serialized_characters")
+    )
     compatibility_verified = bool(taxonomy_sha256 and protocol_version)
     taxonomy_sha256 = str(taxonomy_sha256 or f"unverified:{input_identity}")
     protocol_version = str(protocol_version or f"unverified:{input_identity}")
@@ -925,16 +939,21 @@ def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
         "judge_base_url": judge.get("base_url"),
         "judge_reasoning_effort": judge.get("reasoning_effort"),
         "judge_max_tokens": judge.get("max_tokens"),
+        "window_max_characters": (
+            window_max_characters
+            if type(window_max_characters) is int
+            and window_max_characters > 0
+            and "llm" in {first_pass_method, second_pass_method}
+            else None
+        ),
         "judge_timeout_seconds": judge.get("timeout_seconds"),
-        "first_pass_method": _first_pass_method(row),
+        "first_pass_method": first_pass_method,
         "first_pass_model": (
             first_pass.get("requested_model")
             or first_pass.get("model")
             or first_pass_receipts.get("model")
         ),
-        "first_pass_budget_semantics": first_pass_receipts.get("tool_budget_semantics") or (
-            judge.get("tool_budget_semantics") if _first_pass_method(row) == "agentic" else None
-        ),
+        "first_pass_budget_semantics": first_pass_receipts.get("tool_budget_semantics"),
         "second_pass_method": second_pass_method,
         "second_pass_harness": second_pass_receipts.get("harness"),
         "second_pass_model": (
@@ -1148,6 +1167,24 @@ def classification_judge_views(
     }
 
 
+def resolve_classification_judge_view(
+    rows: list[dict[str, Any]],
+    selector: str,
+    *,
+    include_review_failed: bool = False,
+) -> str:
+    """Resolve a display label or stable exact configuration selector."""
+    views = classification_judge_views(
+        rows,
+        include_review_failed=include_review_failed,
+    )
+    if selector in views:
+        return views[selector]
+    if selector in views.values():
+        return selector
+    raise ValueError(f"Unknown taxonomy judge view: {selector}")
+
+
 def aggregate_classification_rows(
     rows: list[dict[str, Any]],
     *,
@@ -1162,14 +1199,11 @@ def aggregate_classification_rows(
         or include_review_failed and row.get("status") == "review_failed"
     ]
     if judge_view is not None:
-        views = classification_judge_views(
+        configuration = resolve_classification_judge_view(
             rows,
+            judge_view,
             include_review_failed=include_review_failed,
         )
-        try:
-            configuration = views[judge_view]
-        except KeyError:
-            raise ValueError(f"Unknown taxonomy judge view: {judge_view}") from None
         cases = [
             case for case in cases
             if str(case["judge_configuration"]) == configuration
@@ -1410,6 +1444,7 @@ function configSettings(j){
   const reasoning=j.reasoning_efforts.filter(value=>value!=='endpoint_default');
   if(reasoning.length)parts.push(`reasoning ${reasoning.map(words).join(', ')}`);
   if(j.max_tokens.length)parts.push(`max output ${j.max_tokens.join(', ')}`);
+  if((j.window_max_characters||[]).length)parts.push(`window ${j.window_max_characters.map(value=>{const n=Number(value);return Number.isFinite(n)?n.toLocaleString():value}).join(', ')} chars`);
   if(j.first_pass.length)parts.push(`first pass ${j.first_pass.map(words).join(', ')}`);
   if(j.second_pass.length)parts.push(`second pass ${j.second_pass.map(words).join(', ')}`);
   if(j.second_pass_harnesses.length)parts.push(`review harness ${j.second_pass_harnesses.map(words).join(', ')}`);

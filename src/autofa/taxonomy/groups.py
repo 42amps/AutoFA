@@ -22,6 +22,7 @@ from autofa.taxonomy.report import (
     aggregate_classification_rows,
     classification_judge_views,
     latest_classification_rows,
+    resolve_classification_judge_view,
 )
 
 GROUPS = ("all", "accepted", "review", "no-supported", "judge-disagreement")
@@ -147,10 +148,17 @@ def classification_rollout_identities(
         rows,
         include_review_failed=include_review_failed,
     )
-    if judge and judge not in available:
-        raise ValueError(
-            f"Judge {judge!r} was not found. Available judges: {', '.join(available)}"
-        )
+    if judge:
+        try:
+            resolve_classification_judge_view(
+                rows,
+                judge,
+                include_review_failed=include_review_failed,
+            )
+        except ValueError:
+            raise ValueError(
+                f"Judge {judge!r} was not found. Available judges: {', '.join(available)}"
+            ) from None
     facets = classification_facets(
         paths,
         include_review_failed=include_review_failed,

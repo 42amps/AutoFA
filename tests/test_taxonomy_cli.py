@@ -24,6 +24,7 @@ from autofa.data.cohort import Cohort, cohorts_root, load_cohort, save_cohort
 from autofa.data.source_errors import SourceDataError
 from autofa.taxonomy import agentic_review, cli
 from autofa.taxonomy.classifier import TaxonomyClassifier
+from autofa.taxonomy.judge_context import WindowBudget
 from autofa.taxonomy.manifest import manifest_path, populations
 from autofa.taxonomy.models import ProviderResponse
 from autofa.taxonomy.record import read_classifications
@@ -182,6 +183,35 @@ def test_local_folder_classifies_failures_and_writes_report(tmp_path) -> None:
     report = tmp_path / "again.html"
     assert cli.main(["report", str(selection), "--output", str(report)]) == 0
     assert report.read_text().startswith("<!DOCTYPE html>")
+
+
+def test_classification_uses_resolved_window_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _gym_run(tmp_path, (0.0,))
+    cache = tmp_path / "cache"
+    output = tmp_path / "results.jsonl"
+    provider = _FirstChoice()
+    classifier = TaxonomyClassifier(load_taxonomy(None), provider)
+    resolved: list[tuple[int | None, object]] = []
+
+    monkeypatch.setattr(cli, "_classifier", lambda args: classifier)
+
+    def resolve(requested: int | None, current: object) -> WindowBudget:
+        resolved.append((requested, current))
+        return WindowBudget(700_000, "test model metadata", max_input_tokens=500_000)
+
+    monkeypatch.setattr("autofa.taxonomy.judge_context.resolve_window_budget", resolve)
+
+    assert (
+        cli.main(["--input", str(run), "--all", "--cache", str(cache), "--output", str(output)])
+        == 0
+    )
+    assert resolved == [(None, provider)]
+    assert list((cache / "window-700000").glob("*/*.json"))
+    assert cli.main(["--input", str(run), "--all", "--output", str(output), "--resume"]) == 0
+    assert len(resolved) == 1
 
 
 def test_classification_restores_existing_logging_handlers(tmp_path) -> None:
@@ -840,7 +870,7 @@ def test_evidence_cache_reprepares_unusable_entries_from_sources(
 
 def _cache_entry(args, status: str, **fields) -> dict[str, Any]:
     return {"cache_version": cli.EVIDENCE_CACHE_VERSION,
-            "max_serialized_characters": args.max_characters, "rollout_id": "run:task:0",
+            "max_serialized_characters": cli._max_characters(args), "rollout_id": "run:task:0",
             "run_id": "run", "task_id": "task", "repeat": 0, "status": status, **fields}
 
 
@@ -885,7 +915,7 @@ def test_source_backed_preparation_refreshes_cached_evidence_read_failures(
     cli._write_cache(cli._cache_path(tmp_path / "cache", "run:task:0"), cached)
     cached_rows, missing = cli._cached_evidence(args, ["run:task:0"], {"run": "source-identity"})
     assert cached_rows == []
-    assert "run:task:0" in missing
+    assert missing["run:task:0"] == "cached evidence is incomplete"
     calls = []
     refreshed = {"verifier": {"read_failures": 0}, "raw_outcome": {"status": "included"}}
 

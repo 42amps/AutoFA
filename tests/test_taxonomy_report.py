@@ -468,6 +468,84 @@ def test_failed_reviews_without_receipts_label_call_limits() -> None:
     assert all("calls" in name and "turns" not in name for name in names)
 
 
+def test_first_pass_budget_semantics_do_not_inherit_review_semantics() -> None:
+    row = _result_record(
+        "rollout",
+        first_pass={
+            "method": "agentic",
+            "status": "completed",
+            "requested_model": "legacy-first-pass",
+            "receipts": {},
+        },
+        second_pass={"method": "agentic", "status": "completed"},
+        judge={
+            "provider": "agentic",
+            "model": "review-model",
+            "configured_max_turns": 64,
+            "tool_budget_semantics": "investigation_calls_v1",
+        },
+    )
+
+    compact = report._compact_record(row)
+
+    assert compact["first_pass_budget_semantics"] is None
+    assert compact["second_pass_budget_semantics"] == "investigation_calls_v1"
+
+
+def test_exact_judge_configuration_is_a_stable_selector() -> None:
+    first = _result_record(
+        "first",
+        digest_budget={"target_serialized_characters": 1_491_000},
+        judge={
+            "provider": "chat",
+            "model": "judge-a",
+            "api": "chat_completions",
+            "configuration_sha256": "a" * 64,
+        },
+    )
+    second = _result_record(
+        "second",
+        judge={
+            "provider": "chat",
+            "model": "judge-a",
+            "api": "chat_completions",
+            "configuration_sha256": "b" * 64,
+        },
+    )
+    added_later = _result_record(
+        "added-later",
+        judge={
+            "provider": "chat",
+            "model": "judge-a",
+            "api": "chat_completions",
+            "configuration_sha256": "0" * 64,
+        },
+    )
+    configuration = report._judge_configuration(first)
+    initial_views = report.classification_judge_views([first, second])
+    expanded_rows = [first, second, added_later]
+    expanded_views = report.classification_judge_views(expanded_rows)
+
+    assert report.resolve_classification_judge_view([first, second], configuration) == configuration
+    assert report.resolve_classification_judge_view(expanded_rows, configuration) == configuration
+    assert next(name for name, value in initial_views.items() if value == configuration) != next(
+        name for name, value in expanded_views.items() if value == configuration
+    )
+    selected = report.aggregate_classification_rows(
+        expanded_rows,
+        judge_view=configuration,
+    )
+
+    assert [row["rollout_id"] for row in selected] == ["first"]
+    assert selected[0]["judgments"][0]["window_max_characters"] == 1_491_000
+    assert (
+        report._judge_details(selected[0]["judgments"], {configuration: "Judge A"})[0][
+            "window_max_characters"
+        ]
+        == ["1491000"]
+    )
+
+
 # --- records ---
 
 
