@@ -1,0 +1,142 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run detectors over evidence prepared by AutoFA's rollout pipeline."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from autofa.taxonomy.classifier import incident_identity
+from autofa.taxonomy.pipeline import evidence_quality_report
+
+from .agentic import AgenticDetector
+from .detector import Detector, DetectorReviewError
+from .evidence import DetectorEvidenceView, project_detector_evidence
+
+
+def detect_prepared(
+    detector: Detector | AgenticDetector, prepared: dict[str, Any]
+) -> dict[str, Any]:
+    """Run one detector over a prepared evidence record."""
+    incident = detector_incident(detector, prepared)
+    provenance = incident.get("source_provenance") if isinstance(incident, dict) else {}
+    provenance = provenance if isinstance(provenance, dict) else {}
+    row = {
+        key: prepared.get(key)
+        for key in (
+            "rollout_id",
+            "run_id",
+            "task_id",
+            "repeat",
+            "lane",
+            "benchmark",
+            "model",
+            "agent_ref",
+            "evaluation_outcome",
+            "digest_budget",
+            "evidence_receipt",
+            "evidence_quality",
+        )
+    }
+    row["reward"] = provenance.get("reward", prepared.get("reward"))
+    row["rubric"] = detector.rubric.to_dict()
+    row["judge_attempted"] = False
+    quality = prepared.get("evidence_quality") or (
+        evidence_quality_report(incident) if isinstance(incident, dict) else None
+    )
+    row["evidence_quality"] = quality
+    if quality and quality.get("status") == "fail":
+        return {
+            **row,
+            "status": "needs_evidence",
+            "error_type": "EvidenceQualityError",
+            "error": "; ".join(issue["detail"] for issue in quality.get("issues") or []),
+        }
+    if prepared.get("status") != "prepared":
+        return {
+            **row,
+            "status": str(prepared.get("status") or "error"),
+            "error_type": prepared.get("error_type"),
+            "error": prepared.get("error") or "prepared evidence is unavailable",
+        }
+    try:
+        scoped = detector_evidence_view(detector, prepared)
+        incident_id, incident_sha256 = incident_identity(scoped.incident)
+    except Exception as exc:  # noqa: BLE001 - one invalid evidence view must not abort the batch
+        return {
+            **row,
+            "status": "error",
+            "analysis": {"rubric": detector.rubric.to_dict()},
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        }
+    identity_analysis = {
+        "incident_id": incident_id,
+        "incident_sha256": incident_sha256,
+        "evidence_sha256": scoped.sha256,
+        "rubric": detector.rubric.to_dict(),
+        "windowed": bool(scoped.windows),
+        "window_count": len(scoped.windows) if scoped.windows else 1,
+    }
+    try:
+        started = time.perf_counter()
+        row["judge_attempted"] = True
+        max_characters = prepared.get("max_serialized_characters")
+        result = detector.detect(
+            incident,
+            windows=prepared.get("windows") or [],
+            artifact_source=prepared.get("artifact_source"),
+            max_serialized_characters=(
+                max_characters if type(max_characters) is int else None
+            ),
+        )
+        row["analysis"] = result.to_dict()
+        row["detection_latency_ms"] = round((time.perf_counter() - started) * 1000)
+    except Exception as exc:  # noqa: BLE001 - one detector must not abort the batch
+        cause = exc.__cause__ if isinstance(exc, DetectorReviewError) else None
+        return {
+            **row,
+            "status": "error",
+            "analysis": {
+                **identity_analysis,
+                **(exc.analysis if isinstance(exc, DetectorReviewError) else {}),
+            },
+            "error_type": type(cause or exc).__name__,
+            "error": str(exc),
+        }
+    row["status"] = "ok"
+    return row
+
+
+def detector_incident(
+    detector: Detector | AgenticDetector,
+    prepared: dict[str, Any],
+) -> Any:
+    """Return the uncompacted source for trace-only projection when available."""
+    if detector.rubric.evidence_scope == "trace_only":
+        source = prepared.get("trace_only_incident_source")
+        if isinstance(source, dict):
+            return source
+    return prepared.get("incident")
+
+
+def detector_evidence_view(
+    detector: Detector | AgenticDetector,
+    prepared: dict[str, Any],
+) -> DetectorEvidenceView:
+    """Return exactly the scope-projected evidence this detector will judge."""
+    incident = detector_incident(detector, prepared)
+    if not isinstance(incident, dict):
+        raise ValueError("prepared detector incident is unavailable")
+    max_characters = prepared.get("max_serialized_characters")
+    return project_detector_evidence(
+        incident,
+        prepared.get("windows") or [],
+        prepared.get("artifact_source"),
+        scope=detector.rubric.evidence_scope,
+        max_serialized_characters=(
+            max_characters if type(max_characters) is int else None
+        ),
+    )

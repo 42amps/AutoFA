@@ -94,6 +94,7 @@ def prepare_rollout(
     *,
     run_id: str,
     max_serialized_characters: int = DEFAULT_JUDGEMENT_CHARACTER_BUDGET,
+    retain_trace_only_source: bool = False,
 ) -> dict[str, Any]:
     """Build cache-ready evidence for one prepared dataset row without calling a judge."""
     task_id, repeat = str(item["problem_id"]), int(item["run_idx"])
@@ -175,6 +176,8 @@ def prepare_rollout(
         }
         fallback_compaction = False
         digest = build_trace_digest(**digest_args, compact_to_fit=False)
+        if retain_trace_only_source:
+            row["trace_only_incident_source"] = _rollout_incident(rollout, digest)
         try:
             windows = (
                 build_trace_judgement_windows(

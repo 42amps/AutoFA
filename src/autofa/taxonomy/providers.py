@@ -424,6 +424,8 @@ def _completion_content(completion: Any) -> str:
     choices = getattr(completion, "choices", None)
     if not choices:
         raise ProviderError("chat judge response is missing choices")
+    if getattr(choices[0], "finish_reason", None) == "length":
+        raise ProviderError("chat judge response was truncated at the output token limit")
     content = getattr(getattr(choices[0], "message", None), "content", None)
     if not isinstance(content, str) or not content.strip():
         raise ProviderError("chat judge response is missing message content")

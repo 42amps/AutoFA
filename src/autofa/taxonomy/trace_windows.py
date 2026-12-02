@@ -65,6 +65,11 @@ def build_trace_judgement_windows(
         "failure_index": _failure_index(context.get("error_extract")),
         "outcome_evidence": context.get("outcome_evidence") or {},
         "verifier_artifacts": context.get("verifier_artifacts") or [],
+        **(
+            {"candidate_output_artifacts": context["candidate_output_artifacts"]}
+            if context.get("candidate_output_artifacts")
+            else {}
+        ),
         "_event_chunk_sources": chunk_sources,
     }
     drafts: list[tuple[list[dict[str, Any]], list[int], dict[str, Any]]] = []
