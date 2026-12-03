@@ -30,8 +30,9 @@ from autofa.data.evidence_refs import compact_trace
 from autofa.data.remote_api import DataApiClient, DataApiError
 from autofa.data.source_normalization import _validate_identities, normalize_events
 
-ADAPTER_VERSION = 15
+ADAPTER_VERSION = 16
 GRADER_CALLS_EXCLUDED_VERSION = 15  # earlier prepared caches can retain graders' calls
+UTF8_SLICE_CACHE_VERSION = 16  # earlier caches can contain replacement characters at boundaries
 
 
 def require_current_source_cache(path: Path) -> None:
@@ -435,8 +436,11 @@ def _reuse_raw_downloads(
             source = candidate / "source.json"
             previous_generation = (json.loads(source.read_text()).get("export_generation")
                                    if source.is_file() else None)
+            version = manifest.get("adapter_version")
             if (manifest.get("base_url", "").rstrip("/") != base_url
                     or manifest.get("canonical_run_id") != run_id
+                    or type(version) is not int
+                    or version < UTF8_SLICE_CACHE_VERSION
                     or previous_generation != generation
                     or (
                         generation is None
