@@ -715,7 +715,7 @@ def extract_metrics(scores: dict[str, Any] | None) -> dict[str, Any]:
     recall_value = (s.get("within_recall") if explains and s.get("within_recall") is not None
                     else s.get("recall"))
     ppv_value = (s.get("within_ppv_at_pi0")
-                 if explains and s.get("within_ppv_at_pi0") is not None
+                 if explains and "within_ppv_at_pi0" in s
                  else s.get("ppv_at_pi0"))
     recall = None if population_unavailable else _rate(recall_value)
     ppv = None if population_unavailable else _rate(ppv_value)
