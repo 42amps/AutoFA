@@ -12,7 +12,7 @@ from autofa.core.library import FeatureFunction, FunctionLibrary
 from autofa.mcp import tools_eval, tools_library
 from autofa.metrics import claude_judge
 from autofa.metrics.association import contingency
-from autofa.metrics.judge_prefilter import judge_prefilter
+from autofa.metrics.judge_prefilter import failure_coverage_eligibility, judge_prefilter
 from autofa.metrics.verdicts import (
     behavior_validation,
     resolved_behavior_purity,
@@ -146,6 +146,26 @@ def test_missing_metrics_or_limited_evaluation_bounds_never_skip(sampled, key):
 @pytest.mark.parametrize("cells", [(0, 40, 0, 60), (20, 0, 80, 0)])
 def test_single_label_class_cannot_establish_association(cells):
     assert judge_prefilter(evaluated(*cells))["status"] == "inconclusive"
+
+
+def test_failure_coverage_eligibility_passes_with_both_classes_present():
+    result = failure_coverage_eligibility(evaluated(8, 2, 2, 8))
+    assert result["status"] == "pass"
+
+
+def test_missing_pass_class_makes_coverage_eligibility_inconclusive():
+    """With no evaluated successes, FPR and normalized precision are unavailable
+    (None), not the old fabricated 0.0 / 0.30. Eligibility reads a present but
+    unavailable rate as missing evidence, so the evaluation no longer counts as
+    usable global measurements and the prefilter defers instead of deciding."""
+    scores = evaluated(10, 0, 0, 0)
+    assert scores["fpr"] is None and scores["ppv_at_pi0"] is None
+    result = failure_coverage_eligibility(scores)
+    assert result["status"] == "inconclusive"
+    assert result["reason"] == "Evaluation rates are missing or invalid."
+    decision = judge_prefilter(scores)
+    assert decision["status"] == "inconclusive"
+    assert decision["reason"] == "Evaluation rates are missing or invalid."
 
 
 def test_explainer_uses_within_zero_and_does_not_fall_back_to_global_rates():

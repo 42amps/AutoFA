@@ -140,6 +140,35 @@ def test_extract_metrics_keeps_unavailable_within_parent_precision_unavailable()
     assert metrics["coverage_available"] is True
 
 
+def test_streaming_accumulator_finalize_tolerates_missing_pass_class():
+    """finalize() sorts on f1_at_pi0; with no evaluated passes every bucket's
+    f1 is unavailable (None) and the sort must still order the rows."""
+    acc = StreamingBucketAccumulator()
+    acc.update("flagged", is_correct=False, item_id="f1")
+    acc.update("flagged", is_correct=False, item_id="f2")
+    acc.update("other", is_correct=False, item_id="f3")
+    rows = acc.finalize()
+    assert [row["bucket"] for row in rows] == ["flagged", "other"]
+    for row in rows:
+        assert row["fpr"] is None and row["specificity"] is None
+        assert row["ppv_at_pi0"] is None and row["f1_at_pi0"] is None
+
+
+def test_streaming_accumulator_sampled_finalize_tolerates_missing_pass_class():
+    """Weighted finalize() feeds fpr into the sampling intervals; with no
+    evaluated passes the unavailable FPR is substituted with 0, which against
+    zero effective passes yields the full [0, 1] interval instead of raising."""
+    acc = StreamingBucketAccumulator()
+    for i in range(3):
+        acc.update("flagged", is_correct=False, item_id=f"f{i}", weight=2.0)
+    rows = acc.finalize()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["sampled"] is True
+    assert row["fpr"] is None and row["f1_at_pi0"] is None
+    assert row["fpr_ci_low"] == 0.0 and row["fpr_ci_high"] == 1.0
+
+
 def test_pct_caught_from_cells_when_rate_withheld():
     # Unrepresented sampling strata null the stored rate but keep the cells.
     withheld = {"a": 634.0, "b": 0.0, "c": 251.0, "d": 2115.0, "n_items": 3000,
