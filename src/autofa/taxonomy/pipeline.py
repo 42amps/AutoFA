@@ -247,7 +247,9 @@ def classify_prepared(
     }
     if parent is not None:
         row["parent_classification"] = {
-            "record_sha256": classification_sha256(parent),
+            "record_sha256": str(
+                parent.get("_record_sha256") or classification_sha256(parent)
+            ),
             "results_path": parent.get("_results_path"),
             "incident_id": parent.get("incident_id"),
             "selected_code": parent.get("selected_code"),

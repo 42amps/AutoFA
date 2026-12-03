@@ -1113,6 +1113,8 @@ class EvidenceReview:
         """Use the supported download route; page/sheet locators remain explicit metadata."""
         from urllib.parse import quote, urlsplit
 
+        from autofa.data.remote_api import encode_rollout_identity
+
         identity = citation.get("source_identity") or {}
         if identity.get("kind") == "archive_member":
             identity = identity.get("archive_source_identity") or {}
@@ -1126,9 +1128,11 @@ class EvidenceReview:
         keys = ("run_id", "task_id", "repeat", "artifact_idx")
         if any(identity.get(key) is None for key in keys):
             return None
-        run_id, task_id, repeat, index = (quote(str(identity[key]), safe="") for key in keys)
-        rollout = f"{base.rstrip('/')}/v1/rollouts/{run_id}/{task_id}/{repeat}"
-        return f"{rollout}/artifacts/{index}/download"
+        rollout_path = encode_rollout_identity(
+            str(identity["run_id"]), str(identity["task_id"]), str(identity["repeat"]),
+        )
+        index = quote(str(identity["artifact_idx"]), safe="")
+        return f"{base.rstrip('/')}/v1/rollouts/{rollout_path}/artifacts/{index}/download"
 
     @staticmethod
     def _artifact_covers(reads: list[dict], start: int, end: int) -> bool:

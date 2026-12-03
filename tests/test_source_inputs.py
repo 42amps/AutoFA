@@ -212,6 +212,106 @@ def test_namespaced_identity_does_not_relax_task_checks(identity, task_name):
         initial_request(raw, task="task", repeat=0)
 
 
+def gym_native_record(**identity):
+    raw = raw_record()
+    del raw["instance_config"]
+    raw.update(identity)
+    return raw
+
+
+@pytest.mark.parametrize("identity", [
+    {"task_id": "task"},
+    {"problem_id": "task"},
+    {"verifier_metadata": {"task_id": "task", "verdict": "SECRET"}},
+    {"_ng_task_id": {"task_id": "task"}},
+    {"task_name": "benchmark/task", "_ng_task_id": "task"},
+    {"instance_id": "task", "_ng_task_index": 603},
+])
+def test_gym_native_top_level_identity_recovers_request(tmp_path, monkeypatch, identity):
+    raw = gym_native_record(**identity)
+    request = initial_request(raw, task="task", repeat=0)
+    assert request == initial_request(raw_record(), task="task", repeat=0)
+    recovered = recover_raw(tmp_path, monkeypatch, raw, task="task", repeat=0)
+    assert "Fix the submitted task" in recovered["initial_prompt"]
+    assert "SECRET" not in json.dumps(recovered)
+
+
+def test_gym_native_preserves_slash_containing_task_ids():
+    raw = gym_native_record(task_name="suite/task-one")
+    request = initial_request(raw, task="suite/task-one", repeat=0)
+    assert request == initial_request(raw_record(), task="task", repeat=0)
+
+    with pytest.raises(DataApiError, match="identity does not match rollout"):
+        initial_request(raw, task="other-suite/task-one", repeat=0)
+
+    for identity in (
+        {"task_id": "suite/task-one"},
+        {"problem_id": "suite/task-one"},
+        {"verifier_metadata": {"task_id": "suite/task-one"}},
+        {"_ng_task_id": "suite/task-one"},
+        {"_ng_task_id": {"task_id": "suite/task-one"}},
+        {"instance_id": "suite/task-one"},
+    ):
+        exact = gym_native_record(**identity)
+        assert initial_request(exact, task="suite/task-one", repeat=0) == request
+        with pytest.raises(DataApiError, match="identity does not match rollout"):
+            initial_request(exact, task="task-one", repeat=0)
+
+
+@pytest.mark.parametrize("identity", [
+    {"task_id": "other"},
+    {"instance_id": "other", "_ng_task_index": 603},
+    {"instance_id": "task", "task_id": "other"},
+])
+def test_gym_native_canonical_identity_must_match(identity):
+    with pytest.raises(DataApiError, match="identity does not match rollout"):
+        initial_request(gym_native_record(**identity), task="task", repeat=0)
+
+
+@pytest.mark.parametrize("identity", [
+    {
+        "_ng_task_id": {"task_id": "task"},
+        "verifier_metadata": {"task_id": "other"},
+        "task_id": "other",
+    },
+    {"verifier_metadata": {"task_id": "task"}, "task_id": "other"},
+    {"task_id": "task", "problem_id": "other", "task_name": "benchmark/other"},
+])
+def test_gym_native_uses_first_producer_identity(identity):
+    request = initial_request(gym_native_record(**identity), task="task", repeat=0)
+    assert request == initial_request(raw_record(), task="task", repeat=0)
+
+
+def test_gym_native_explicit_task_index_wins_over_instance_id():
+    raw = gym_native_record(instance_id="instance_repo__name", _ng_task_index=59)
+    request = initial_request(raw, task="59", repeat=0)
+    assert request == initial_request(raw_record(), task="task", repeat=0)
+
+
+@pytest.mark.parametrize("identity", [
+    {"_ng_task_id": {"task_id": "suite/task-one"}, "_ng_task_index": 59},
+    {"verifier_metadata": {"task_id": "suite/task-one"}, "_ng_task_index": 59},
+    {"task_id": "suite/task-one", "_ng_task_index": 59},
+    {"problem_id": "suite/task-one", "_ng_task_index": 59},
+    {"task_name": "suite/task-one", "_ng_task_index": 59},
+])
+def test_gym_numeric_index_does_not_override_authoritative_producer_ids(identity):
+    with pytest.raises(DataApiError, match="identity does not match rollout"):
+        initial_request(gym_native_record(**identity), task="59", repeat=0)
+
+
+def test_authoritative_ng_task_id_outranks_legacy_problem_info():
+    raw = raw_record()
+    raw["_ng_task_id"] = {"task_id": "suite/task-one"}
+    raw["_ng_task_index"] = 0
+    assert initial_request(raw, task="suite/task-one", repeat=0) == initial_request(
+        raw_record(), task="task", repeat=0,
+    )
+    for wrong in ("task", "0"):
+        with pytest.raises(DataApiError, match="identity does not match rollout"):
+            initial_request(raw, task=wrong, repeat=0)
+
+
 def test_uncaptured_request_retains_only_explicit_benchmark_task():
     raw = raw_record()
     del raw["ng_trajectory"]
@@ -223,8 +323,22 @@ def test_uncaptured_request_retains_only_explicit_benchmark_task():
     assert result["task_statement"] == "The reported task"
     assert result["limitations"] == ["initial model request not recorded"]
     assert "SECRET" not in json.dumps(result)
+    raw["task_id"] = "task"
+    assert initial_request(raw, task="task", repeat=0)["task_statement"] == "The reported task"
+    raw["instance_config"]["problem_info"]["instance_id"] = "other"
+    assert initial_request(raw, task="task", repeat=0)["task_statement"] == ""
+    del raw["task_id"]
     del raw["instance_config"]["problem_info"]["instance_id"]
     assert initial_request(raw, task="task", repeat=0)["task_statement"] == ""
+
+
+def test_uncaptured_gym_request_without_legacy_identity_does_not_crash():
+    raw = gym_native_record(task_id="task")
+    del raw["ng_trajectory"]
+    result = initial_request(raw, task="task", repeat=0)
+    assert result["prompt"] == ""
+    assert result["task_statement"] == ""
+    assert result["limitations"] == ["initial model request not recorded"]
 
 
 def test_missing_request_and_nontext_are_explicit():
@@ -474,11 +588,33 @@ def source_preparation_receipts(tmp_path, monkeypatch):
     return receipts
 
 
+@pytest.mark.parametrize("window", [4, 5, 6, 7])
+def test_selected_record_keeps_characters_cut_by_slice_windows(tmp_path, monkeypatch, window):
+    # Every window size cuts the 2-, 3-, or 4-byte characters at a different byte.
+    prefix, wanted = b"x\n", '{"text": "é€😀é€😀"}\n'.encode()
+    raw = prefix + wanted
+    monkeypatch.setattr("autofa.data.source_inputs._RAW_SLICE_BYTES", window)
+
+    def fetch(request, *, timeout):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        start, length = int(query["offset"][0]), int(query["length"][0])
+        chunk = raw[start:start + length]
+        return io.BytesIO(json.dumps({
+            "text": chunk.decode("utf-8", errors="replace"), "length": len(chunk),
+            "size": len(raw), "eof": start + len(chunk) == len(raw),
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fetch)
+    api = DataApiClient("https://api.example.test")
+    selected = _source_record(api, "run", "source.jsonl", len(prefix), tmp_path / "cache")
+    assert selected.read_bytes() == wanted
+
+
 def test_selected_record_retry_and_cache_keep_exact_slice_content(tmp_path, monkeypatch):
     prefix, wanted, suffix = b"discarded\n", b'{"selected": true}\n', b"discarded too\n"
     raw = prefix + wanted + suffix
     queries, waits = [], []
-    monkeypatch.setattr("autofa.data.source_inputs._JSON_CHUNK_BYTES", 8)
+    monkeypatch.setattr("autofa.data.source_inputs._RAW_SLICE_BYTES", 8)
     monkeypatch.setattr("autofa.data.remote_api.time.sleep", waits.append)
 
     def fetch(request, *, timeout):
