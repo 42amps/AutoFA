@@ -183,6 +183,7 @@ def test_streaming_no_primary_bucket_reports_unavailable_ppv_without_passes(
                          source=_NEVER_FIRES.format(name="candidate"))
     _panel_runtime(tmp_path, monkeypatch, [_FAIL_A, _FAIL_B], [fn], "no-primary-no-pass")
     assert tools_eval._evaluate_streaming([fn], chunk_size=2)["ok"]
+    assert fn.scores["errors"] == 0  # the None must not come from an errored run
     assert fn.scores["bucket"] == "positive"  # the synthetic fallback bucket
     assert fn.scores["ppv_at_pi0"] is None
 
@@ -211,6 +212,7 @@ def test_streaming_within_no_primary_bucket_reports_unavailable_ppv_without_pass
                    "within-no-primary-no-pass")
     assert tools_eval._evaluate_streaming([child], chunk_size=2, within="parent")["ok"]
     assert child.scores["parent_errors"] == 0
+    assert child.scores["within_errors"] == 0  # nor from an errored child
     assert child.scores["within_n"] == 2
     assert child.scores["within_ppv_at_pi0"] is None
 

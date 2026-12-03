@@ -168,6 +168,42 @@ def test_missing_pass_class_makes_coverage_eligibility_inconclusive():
     assert decision["reason"] == "Evaluation rates are missing or invalid."
 
 
+def test_zero_fire_census_without_passes_is_inconclusive_not_skipped():
+    """Behavior change pinned deliberately: a zero-fire full census over a
+    failures-only population used to skip as no_fires, because the fabricated
+    FPR / normalized-precision 0.0 values passed eligibility. Those rates are
+    now unavailable (None), eligibility defers, and the prefilter reports the
+    evaluation as inconclusive instead. Whether a clean census should still
+    skip is a maintainer call; this test records the current behavior so the
+    change is visible rather than silent."""
+    scores = evaluated(0, 0, 10, 0)
+    assert scores["fpr"] is None and scores["ppv_at_pi0"] is None
+    assert scores["n_flagged"] == 0
+    decision = judge_prefilter(scores)
+    assert decision["status"] == "inconclusive"
+    assert decision["reason"] == "Evaluation rates are missing or invalid."
+    assert decision["criteria"] == []
+
+
+def test_zero_fire_census_within_parent_without_passes_is_inconclusive_not_skipped():
+    """The within-parent twin of the zero-fire census change above: the child
+    never fires inside a failures-only parent subset, so the within-parent
+    rates are unavailable and the prefilter defers instead of skipping as
+    no_fires on fabricated zeroes."""
+    subset = contingency(0, 0, 10, 0)
+    scores = evaluated(
+        within_parent="parent", within_n=10, within_n_flagged=0,
+        within_a=0, within_b=0, within_c=10, within_d=0,
+        within_recall=subset["recall"], within_fpr=subset["fpr"],
+        within_ppv_at_pi0=subset["ppv_at_pi0"],
+    )
+    assert scores["within_fpr"] is None and scores["within_ppv_at_pi0"] is None
+    decision = judge_prefilter(scores)
+    assert decision["status"] == "inconclusive"
+    assert decision["reason"] == "Evaluation rates are missing or invalid."
+    assert decision["criteria"] == []
+
+
 def test_explainer_uses_within_zero_and_does_not_fall_back_to_global_rates():
     scores = evaluated(
         90, 10, 10, 90, within_parent="parent", within_n=100,
