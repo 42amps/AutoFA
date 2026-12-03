@@ -1237,7 +1237,7 @@ class Detector:
                         source_candidate_ids,
                         source_candidates,
                         criterion_id=str(criterion_id),
-                        status="refuted" if status == "refuted" else None,
+                        status=None,
                     )
                 )
                 unlinked = [
@@ -1246,7 +1246,15 @@ class Detector:
                     if _citation_identity(citation) not in linked
                 ]
                 if unlinked:
-                    validate_evidence_references({"citations": unlinked}, state)
+                    try:
+                        validate_evidence_references({"citations": unlinked}, state)
+                    except ProviderError as exc:
+                        raise ProviderError(
+                            f"reconciled candidate {candidate_id!r} criterion "
+                            f"{criterion_id!r} ({status}) cites evidence outside "
+                            f"citation_reference_guide and linked source witnesses "
+                            f"for {criterion_id!r}: {exc}"
+                        ) from exc
             by_id[str(criterion_id)] = {
                 "criterion_id": criterion_id,
                 "status": status,

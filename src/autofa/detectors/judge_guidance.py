@@ -15,6 +15,12 @@ recorded evidence. Do not decide whether it caused the rollout outcome or was th
 failure; apply every criterion the rubric states. A mechanism may be observed in a successful
 rollout, in a failed rollout, or alongside other mechanisms.
 
+For rubrics with criteria, assess every criterion against the candidate's concrete gap or
+target behavior before naming a subtype. Cite direct evidence for each criterion: taking,
+noticing, or retaining an alternative action or workaround is not by itself evidence of a
+gap, its purpose, its consequence, or what the agent knew. Apply the rubric's exclusions
+to that candidate without dismissing independent candidates in the same trace.
+
 Use observed only with affirmative evidence and at least one valid citation. Use not_observed
 only when the available trace is sufficient to assess the rubric and contains no affirmative
 support. Use insufficient_evidence when required trace regions, tool results, artifacts, or
@@ -58,10 +64,12 @@ DETECTOR_RECONCILIATION_POLICY = (
     "against the final state. Every consolidated candidate must list the exact "
     "source_candidate_ids it combines and preserve the most specific subtype supported "
     "by those candidates. For a supported criterion, every citation must be copied "
-    "exactly from that criterion in a linked window candidate (do not add uncited "
-    "references from citation_reference_guide, which is for refutations citing rollout "
-    "context); these linked citations are valid even when absent from "
-    "citation_reference_guide. Return consolidated candidates, not a verdict."
+    "exactly from that supported criterion in a linked window candidate (do not add "
+    "uncited references from citation_reference_guide, which is for refutations citing "
+    "rollout context); these linked citations are valid even when absent from "
+    "citation_reference_guide. For a refuted or unknown criterion, cite only that same "
+    "criterion from a linked window candidate or citation_reference_guide (never borrow "
+    "a citation from a different criterion). Return consolidated candidates, not a verdict."
 )
 
 CITATION_REFERENCE_GUIDE_INSTRUCTIONS = (
@@ -76,7 +84,7 @@ ANSWER_CORRECTION_INSTRUCTIONS = (
     "Return a fresh corrected complete answer. Reassess the evidence "
     "rather than preserving the previous verdict. Copy citation "
     "references exactly from citation_reference_guide, or when "
-    "reconciling, from the linked window candidates."
+    "reconciling, from that same criterion in a linked window candidate."
 )
 
 OBSERVATION_SCHEMA: dict[str, Any] = {

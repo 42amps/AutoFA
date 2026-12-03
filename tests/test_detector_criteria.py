@@ -951,7 +951,52 @@ def test_reconciliation_refutation_cannot_borrow_another_criterion_citation() ->
     assert caught.value.analysis["provider_calls"] == 4
     assert caught.value.analysis["usage"] == {"input_tokens": 4}
     assert caught.value.analysis["reconciliation"]["error_type"] == "ProviderError"
+    assert "reconciled candidate 'gap' criterion 'retained' (refuted)" in (
+        caught.value.analysis["reconciliation"]["error"]
+    )
     assert caught.value.analysis["review_status"] == "screened_only"
+
+
+def test_reconciliation_refutation_can_reuse_same_criterion_window_citation() -> None:
+    early = _candidate(
+        "gap",
+        "required parser branch",
+        {
+            "required": "supported",
+            "known": "supported",
+            "accepted": "unknown",
+            "retained": "unknown",
+        },
+        event_index=0,
+    )
+    re_evaluated = _candidate(
+        "gap",
+        "required parser branch",
+        {
+            "required": "supported",
+            "known": "refuted",
+            "accepted": "unknown",
+            "retained": "unknown",
+        },
+        event_index=0,
+        source_candidate_ids=["window-1:gap"],
+    )
+    provider = _CriteriaProvider(
+        [
+            {"evidence_support": "partial", "candidates": [early]},
+            {"evidence_support": "complete", "candidates": []},
+            {"evidence_support": "complete", "candidates": [re_evaluated]},
+        ]
+    )
+
+    result = Detector(None, provider, _rubric()).detect(
+        _incident(),
+        windows=_windows(),
+    )
+
+    assert result.verdict == "not_observed"
+    assert result.candidates[0]["criteria"][1]["status"] == "refuted"
+    assert result.candidates[0]["criteria"][1]["citations"][0]["event_ref"] == 0
 
 
 def test_reconciliation_failure_preserves_completed_llm_second_pass() -> None:
