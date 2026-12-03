@@ -55,7 +55,8 @@ def detect_prepared(
             "error_type": "EvidenceQualityError",
             "error": "; ".join(issue["detail"] for issue in quality.get("issues") or []),
         }
-    if prepared.get("status") != "prepared":
+    recovering_windowing = _can_recover_trace_only_windowing(detector, prepared)
+    if prepared.get("status") != "prepared" and not recovering_windowing:
         return {
             **row,
             "status": str(prepared.get("status") or "error"),
@@ -65,6 +66,21 @@ def detect_prepared(
     try:
         source_incident, scoped = _resolve_evidence_view(detector, prepared)
         incident_id, incident_sha256 = incident_identity(scoped.incident)
+    except TraceWindowingError as exc:
+        if recovering_windowing:
+            return {
+                **row,
+                "status": "needs_windowing",
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            }
+        return {
+            **row,
+            "status": "error",
+            "analysis": {"rubric": detector.rubric.to_dict()},
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        }
     except Exception as exc:  # noqa: BLE001 - one invalid evidence view must not abort the batch
         return {
             **row,
@@ -130,6 +146,27 @@ def detect_prepared(
         }
     row["status"] = "ok"
     return row
+
+
+def can_detect_prepared(
+    detector: Detector | AgenticDetector,
+    prepared: dict[str, Any],
+) -> bool:
+    """Return whether prepared evidence can be projected for this detector."""
+    return prepared.get("status") == "prepared" or _can_recover_trace_only_windowing(
+        detector, prepared
+    )
+
+
+def _can_recover_trace_only_windowing(
+    detector: Detector | AgenticDetector,
+    prepared: dict[str, Any],
+) -> bool:
+    return (
+        prepared.get("status") == "needs_windowing"
+        and detector.rubric.evidence_scope == "trace_only"
+        and isinstance(prepared.get("trace_only_incident_source"), dict)
+    )
 
 
 def detector_incident(

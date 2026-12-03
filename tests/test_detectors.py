@@ -1274,6 +1274,31 @@ def test_flagged_review_leaves_clean_negatives_screened_only() -> None:
     }
 
 
+def test_detector_rejects_agentic_reviewer_with_different_rubric() -> None:
+    taxonomy = _taxonomy()
+    first = DetectorRubric.from_taxonomy(taxonomy, resolve_leaf(taxonomy, "ONE"))
+    second = DetectorRubric.from_taxonomy(taxonomy, resolve_leaf(taxonomy, "TWO"))
+    agentic_provider = AgenticClassificationProvider(
+        harness="codex",
+        model="reviewer",
+        cli_path=None,
+        effort=None,
+        thinking=None,
+        thinking_budget_tokens=None,
+        max_turns=8,
+        runner=lambda **_kwargs: {},
+    )
+
+    with pytest.raises(ValueError, match="same detector rubric"):
+        Detector(
+            taxonomy,
+            _Provider({"ONE": "observed"}),
+            first,
+            second_pass="agentic",
+            agentic_reviewer=AgenticDetector(taxonomy, agentic_provider, second),
+        )
+
+
 def test_detection_record_keeps_outcome_and_repairs_truncated_final(
     tmp_path: Path,
 ) -> None:
@@ -1800,6 +1825,102 @@ def test_trace_only_evidence_view_uses_compacted_incident_after_windowing_failur
 
     assert row["status"] == "ok"
     assert seen == [original, fallback]
+
+
+def test_trace_only_detect_prepared_recovers_needs_windowing_from_verifier_artifact() -> None:
+    from autofa.taxonomy.pipeline import prepare_rollout
+
+    class _VerifierSource:
+        def artifacts(self, _task_id: str, _repeat: int) -> list[dict[str, Any]]:
+            return [{"name": "x" * 12_000, "role": "verifier", "text": "y" * 12_000}]
+
+    item = {
+        "problem_id": "task",
+        "run_idx": 0,
+        "lane": "",
+        "benchmark": "bench",
+        "model_id": "model",
+        "agent_ref": "agent",
+        "reward": 0.0,
+        "response_text": json.dumps(
+            {
+                "execution": {
+                    "rollout": {"task_id": "task", "repeat": 0, "n_events": 1},
+                    "events": [
+                        {
+                            "event_idx": 0,
+                            "lane": "",
+                            "role": "user",
+                            "parts": [{"part_idx": 0, "text": "short task"}],
+                        }
+                    ],
+                    "tool_calls": [],
+                    "availability": {
+                        "events": {"status": "available"},
+                        "tool_calls": {"status": "available"},
+                    },
+                }
+            }
+        ),
+    }
+    prepared = prepare_rollout(
+        item,
+        _VerifierSource(),
+        run_id="run",
+        max_serialized_characters=4_000,
+        retain_trace_only_source=True,
+    )
+    assert prepared["status"] == "needs_windowing"
+    assert isinstance(prepared.get("trace_only_incident_source"), dict)
+
+    trace_only_detector = _detector("ONE", _Provider({"ONE": "not_observed"}))
+    row = detector_pipeline.detect_prepared(trace_only_detector, prepared)
+
+    assert row["status"] == "ok"
+    assert row["analysis"]["verdict"] == "not_observed"
+    assert detector_cli._detection_identity(prepared, trace_only_detector) is not None
+
+    with_outcome_rubric = DetectorRubric(
+        rubric_id="one-with-outcome",
+        version="v0",
+        body="Judge with outcome.",
+        evidence_scope="with_outcome",
+    )
+    with_outcome_detector = Detector(
+        None,
+        _Provider({"one-with-outcome": "not_observed"}),
+        with_outcome_rubric,
+    )
+    blocked = detector_pipeline.detect_prepared(with_outcome_detector, prepared)
+
+    assert blocked["status"] == "needs_windowing"
+    assert detector_cli._detection_identity(prepared, with_outcome_detector) is None
+
+
+def test_trace_only_detect_prepared_keeps_needs_windowing_when_trace_cannot_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    detector = _detector("ONE", _Provider({"ONE": "not_observed"}))
+
+    def fail_project(*_args: Any, **_kwargs: Any) -> Any:
+        raise TraceWindowingError("trace unit exceeds window budget")
+
+    monkeypatch.setattr(detector_pipeline, "project_detector_evidence", fail_project)
+
+    prepared = {
+        "status": "needs_windowing",
+        "rollout_id": "run:task:0",
+        "trace_only_incident_source": _incident(),
+        "max_serialized_characters": 4_000,
+        "error_type": "TraceWindowingError",
+        "error": "digest cannot fit",
+    }
+    row = detector_pipeline.detect_prepared(detector, prepared)
+
+    assert row["status"] == "needs_windowing"
+    assert row["error_type"] == "TraceWindowingError"
+    assert "trace unit exceeds window budget" in row["error"]
+    assert detector_cli._detection_identity(prepared, detector) is None
 
 
 def _budget(target: int, *, windowed: bool) -> dict[str, Any]:

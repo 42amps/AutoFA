@@ -377,6 +377,13 @@ class Detector:
             raise ValueError("agentic second pass requires an agentic reviewer")
         if second_pass != "agentic" and agentic_reviewer is not None:
             raise ValueError("agentic reviewer is only valid for an agentic second pass")
+        if agentic_reviewer is not None:
+            reviewer_rubric = getattr(agentic_reviewer, "rubric", None)
+            if (
+                not isinstance(reviewer_rubric, DetectorRubric)
+                or reviewer_rubric.sha256 != rubric.sha256
+            ):
+                raise ValueError("agentic reviewer must use the same detector rubric")
         if window_workers < 1:
             raise ValueError("detector window_workers must be at least 1")
         if taxonomy is not None:

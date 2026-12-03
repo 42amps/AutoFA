@@ -61,7 +61,7 @@ from autofa.util.cancellation import Cancellation, cancellation_scope
 
 from .agentic import AgenticDetector
 from .detector import Detector, resolve_leaf
-from .pipeline import detect_prepared, detector_evidence_view
+from .pipeline import can_detect_prepared, detect_prepared, detector_evidence_view
 from .record import (
     DetectionIdentity,
     append_detection,
@@ -760,7 +760,7 @@ def _detection_identity(
     prepared: dict[str, Any],
     detector: Detector | AgenticDetector,
 ) -> DetectionIdentity | None:
-    if prepared.get("status") != "prepared":
+    if not can_detect_prepared(detector, prepared):
         return None
     rollout_id = str(prepared.get("rollout_id") or "")
     try:
