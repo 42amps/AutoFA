@@ -19,7 +19,11 @@ For rubrics with criteria, assess every criterion against the candidate's concre
 target behavior before naming a subtype. Cite direct evidence for each criterion: taking,
 noticing, or retaining an alternative action or workaround is not by itself evidence of a
 gap, its purpose, its consequence, or what the agent knew. Apply the rubric's exclusions
-to that candidate without dismissing independent candidates in the same trace.
+to that candidate without dismissing independent candidates in the same trace. Mark a
+criterion supported only with affirmative cited evidence, refuted when cited evidence
+contradicts it, not_established when the relevant evidence is inspected and does not
+substantiate it (including when a rubric exclusion applies), and unknown only when required
+evidence to decide it is missing, truncated, unavailable, or outside the current window.
 
 Use observed only with affirmative evidence and at least one valid citation. Use not_observed
 only when the available trace is sufficient to assess the rubric and contains no affirmative
@@ -67,9 +71,10 @@ DETECTOR_RECONCILIATION_POLICY = (
     "exactly from that supported criterion in a linked window candidate (do not add "
     "uncited references from citation_reference_guide, which is for refutations citing "
     "rollout context); these linked citations are valid even when absent from "
-    "citation_reference_guide. For a refuted or unknown criterion, cite only that same "
-    "criterion from a linked window candidate or citation_reference_guide (never borrow "
-    "a citation from a different criterion). Return consolidated candidates, not a verdict."
+    "citation_reference_guide. For a refuted, not_established, or unknown criterion, "
+    "cite only that same criterion from a linked window candidate or "
+    "citation_reference_guide (never borrow a citation from a different criterion). "
+    "Return consolidated candidates, not a verdict."
 )
 
 CITATION_REFERENCE_GUIDE_INSTRUCTIONS = (
@@ -128,7 +133,7 @@ CANDIDATE_SCHEMA: dict[str, Any] = {
             "criteria": [
                 {
                     "criterion_id": "Exact ID from detector.criteria.",
-                    "status": "supported|refuted|unknown",
+                    "status": "supported|refuted|not_established|unknown",
                     "rationale": "Assessment of this criterion for this same candidate.",
                     "citations": [CITATION_SCHEMA],
                 }
@@ -181,8 +186,11 @@ def detector_questions(*, has_criteria: bool) -> dict[str, dict[str, Any]]:
                 "When detector.subtypes are declared, assign the single most specific subtype "
                 "supported by explicit evidence to every qualifying candidate; use null rather "
                 "than infer an unstated subtype for a rejected or unresolved candidate. "
-                    "Use supported or refuted only with candidate-specific citations; otherwise "
-                    "use unknown. Do not submit a verdict because AutoFA derives it."
+                    "Use supported or refuted only with candidate-specific citations; use "
+                    "not_established when inspected evidence does not substantiate the "
+                    "criterion, and reserve unknown for missing, truncated, or "
+                    "out-of-window evidence. Do not submit a verdict because AutoFA "
+                    "derives it."
                 ),
                 "schema": CANDIDATE_SCHEMA,
             }

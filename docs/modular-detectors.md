@@ -54,7 +54,7 @@ Versions are mandatory strings; quote date-shaped YAML values.
 
 Criteria are the diagnostic checks that decide whether the behavior applies.
 The judge assesses every criterion for each concrete candidate as `supported`,
-`refuted`, or `unknown`. AutoFA derives the final verdict. It never combines
+`refuted`, `not_established`, or `unknown`. AutoFA derives the final verdict. It never combines
 criteria from unrelated gaps. For multi-window traces, a rollout-level
 reconciliation checks candidate identity and later repairs before deriving a
 result.

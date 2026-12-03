@@ -50,7 +50,8 @@ from .rubric import DetectorRubric
 DetectionVerdict = Literal["observed", "not_observed", "insufficient_evidence"]
 _VERDICTS = ("observed", "not_observed", "insufficient_evidence")
 _EVIDENCE_SUPPORT = ("complete", "partial", "insufficient")
-_CRITERION_STATUSES = ("supported", "refuted", "unknown")
+_CRITERION_STATUSES = ("supported", "refuted", "not_established", "unknown")
+_REJECTING_CRITERION_STATUSES = frozenset({"refuted", "not_established"})
 _TERMINAL_CRITERION_IDS = frozenset({"retained"})
 
 
@@ -147,19 +148,27 @@ def derive_criteria_verdict(
     selected = next(iter(_qualifying_candidates(candidates)), None)
     if selected is not None:
         return "observed", selected
-    if support != "complete" or any(
-        not any(
-            criterion["status"] == "refuted"
+    if support != "complete" or _blocking_unknown_candidates(candidates):
+        return "insufficient_evidence", None
+    return "not_observed", None
+
+
+def _blocking_unknown_candidates(
+    candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return candidates whose unresolved unknown criteria block not_observed."""
+    return [
+        candidate
+        for candidate in candidates
+        if not any(
+            criterion["status"] in _REJECTING_CRITERION_STATUSES
             for criterion in candidate["criteria"]
         )
         and any(
             criterion["status"] == "unknown"
             for criterion in candidate["criteria"]
         )
-        for candidate in candidates
-    ):
-        return "insufficient_evidence", None
-    return "not_observed", None
+    ]
 
 
 def _qualifying_candidates(
@@ -1104,6 +1113,22 @@ class Detector:
         ):
             support = "partial"
         verdict, selected = derive_criteria_verdict(candidates, support)
+        if (
+            not state.get("window_context")
+            and support == "complete"
+            and verdict == "insufficient_evidence"
+        ):
+            blocking = ", ".join(
+                repr(candidate["candidate_id"])
+                for candidate in _blocking_unknown_candidates(candidates)
+            )
+            raise ProviderError(
+                "evidence_support='complete' cannot yield insufficient_evidence "
+                f"(unresolved unknown criteria on {blocking}); use 'not_established' "
+                "when inspected complete evidence does not establish a criterion, "
+                "or set evidence_support to 'partial' or 'insufficient' if required "
+                "evidence is missing"
+            )
         if self.rubric.subtypes:
             missing_subtypes = [
                 candidate["candidate_id"]

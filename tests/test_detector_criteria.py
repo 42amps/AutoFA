@@ -1362,3 +1362,225 @@ def test_with_outcome_reconciliation_keeps_outcome_and_verifier_anchors() -> Non
     assert provider.states[2]["citation_reference_guide"]["outcome_item_ids"] == [
         "grader-summary"
     ]
+
+
+def test_not_established_candidate_resolves_to_not_observed_on_complete_support() -> None:
+    candidate = _candidate(
+        "speculative-edge-case",
+        "possible nested heading edge case",
+        {
+            "required": "supported",
+            "known": "not_established",
+            "accepted": "not_established",
+            "retained": "unknown",
+        },
+        event_index=0,
+    )
+    candidate["criteria"][2]["citations"] = []
+    provider = _CriteriaProvider(
+        [{"evidence_support": "complete", "candidates": [candidate]}]
+    )
+
+    result = Detector(None, provider, _rubric()).detect(_incident())
+
+    assert result.verdict == "not_observed"
+    assert result.evidence_support == "complete"
+    assert [c["status"] for c in result.candidates[0]["criteria"]] == [
+        "supported",
+        "not_established",
+        "not_established",
+        "unknown",
+    ]
+
+
+def test_complete_support_rejects_blocking_unknown_and_recovers_via_correction() -> None:
+    contradictory = _candidate(
+        "speculative-gap",
+        "unverified possible edge case",
+        {
+            "required": "supported",
+            "known": "unknown",
+            "accepted": "unknown",
+            "retained": "unknown",
+        },
+        event_index=0,
+    )
+    corrected = _candidate(
+        "speculative-gap",
+        "unverified possible edge case",
+        {
+            "required": "supported",
+            "known": "not_established",
+            "accepted": "not_established",
+            "retained": "not_established",
+        },
+        event_index=0,
+    )
+    provider = _CriteriaProvider(
+        [
+            {"evidence_support": "complete", "candidates": [contradictory]},
+            {"evidence_support": "complete", "candidates": [corrected]},
+        ]
+    )
+
+    result = Detector(None, provider, _rubric()).detect(_incident())
+
+    assert result.verdict == "not_observed"
+    assert result.provider_calls == 2
+    correction = provider.states[1]["answer_correction"]
+    assert "speculative-gap" in correction["validation_error"]
+    assert "not_established" in correction["validation_error"]
+
+    partial_provider = _CriteriaProvider(
+        [{"evidence_support": "partial", "candidates": [contradictory]}]
+    )
+    partial_result = Detector(None, partial_provider, _rubric()).detect(_incident())
+    assert partial_result.verdict == "insufficient_evidence"
+    assert partial_result.evidence_support == "partial"
+
+
+def test_single_window_complete_support_allows_unknown_until_reconciliation() -> None:
+    window_candidate = _candidate(
+        "edge-case",
+        "possible edge case",
+        {
+            "required": "supported",
+            "known": "unknown",
+            "accepted": "unknown",
+            "retained": "unknown",
+        },
+        event_index=0,
+    )
+    reconciled = _candidate(
+        "edge-case",
+        "possible edge case",
+        {
+            "required": "supported",
+            "known": "not_established",
+            "accepted": "not_established",
+            "retained": "not_established",
+        },
+        event_index=2,
+        source_candidate_ids=["window-1:edge-case"],
+    )
+    reconciled["criteria"][0] = copy.deepcopy(window_candidate["criteria"][0])
+    provider = _CriteriaProvider(
+        [
+            {"evidence_support": "complete", "candidates": [window_candidate]},
+            {"evidence_support": "complete", "candidates": []},
+            {"evidence_support": "complete", "candidates": [reconciled]},
+        ]
+    )
+
+    result = Detector(None, provider, _rubric()).detect(_incident(), windows=_windows())
+
+    assert result.verdict == "not_observed"
+    assert result.evidence_support == "complete"
+    assert result.provider_calls == 3
+
+
+def test_agentic_criteria_rejects_complete_blocking_unknown_and_accepts_not_established() -> None:
+    def runner(**kwargs: Any) -> dict[str, Any]:
+        review = kwargs["review"]
+        tools = {
+            name: callback
+            for name, _description, _schema, callback in review.specs()
+        }
+        tools["read_evidence"](field="incident")
+        citation_id = tools["cite_evidence"](
+            field="incident",
+            quote="I may leave a required stub.",
+        )["citation_id"]
+        with pytest.raises(ValueError, match="speculative-gap"):
+            tools["submit_detection"](
+                evidence_support="complete",
+                candidates=[
+                    {
+                        "candidate_id": "speculative-gap",
+                        "gap": "possible edge case",
+                        "criteria": [
+                            {
+                                "criterion_id": "required",
+                                "status": "supported",
+                                "rationale": "task wording",
+                                "citation_ids": [citation_id],
+                            },
+                            {
+                                "criterion_id": "known",
+                                "status": "unknown",
+                                "rationale": "not established",
+                                "citation_ids": [citation_id],
+                            },
+                            {
+                                "criterion_id": "accepted",
+                                "status": "unknown",
+                                "rationale": "not established",
+                                "citation_ids": [],
+                            },
+                            {
+                                "criterion_id": "retained",
+                                "status": "unknown",
+                                "rationale": "not established",
+                                "citation_ids": [],
+                            },
+                        ],
+                    }
+                ],
+            )
+        tools["submit_detection"](
+            evidence_support="complete",
+            candidates=[
+                {
+                    "candidate_id": "speculative-gap",
+                    "gap": "possible edge case",
+                    "criteria": [
+                        {
+                            "criterion_id": "required",
+                            "status": "supported",
+                            "rationale": "task wording",
+                            "citation_ids": [citation_id],
+                        },
+                        {
+                            "criterion_id": "known",
+                            "status": "not_established",
+                            "rationale": "agent only speculated",
+                            "citation_ids": [citation_id],
+                        },
+                        {
+                            "criterion_id": "accepted",
+                            "status": "not_established",
+                            "rationale": "no deliberate acceptance of a known gap",
+                            "citation_ids": [],
+                        },
+                        {
+                            "criterion_id": "retained",
+                            "status": "not_established",
+                            "rationale": "speculative edge case exclusion applies",
+                            "citation_ids": [citation_id],
+                        },
+                    ],
+                }
+            ],
+        )
+        return {"usage": {"input_tokens": 1}}
+
+    provider = AgenticClassificationProvider(
+        harness="codex",
+        model="agentic-judge",
+        cli_path=None,
+        effort=None,
+        thinking=None,
+        thinking_budget_tokens=None,
+        max_turns=8,
+        runner=runner,
+    )
+    result = AgenticDetector(None, provider, _rubric()).detect(_incident())
+
+    assert result.verdict == "not_observed"
+    assert result.evidence_support == "complete"
+    assert [c["status"] for c in result.candidates[0]["criteria"]] == [
+        "supported",
+        "not_established",
+        "not_established",
+        "not_established",
+    ]

@@ -23,9 +23,11 @@ from autofa.taxonomy.providers import ProviderError
 from autofa.taxonomy.schema import Taxonomy
 
 from .detector import (
+    _CRITERION_STATUSES,
     _EVIDENCE_SUPPORT,
     _VERDICTS,
     DetectionResult,
+    _blocking_unknown_candidates,
     _qualifying_candidates,
     check_observation,
     derive_criteria_verdict,
@@ -64,7 +66,7 @@ class DetectorEvidenceReview(TaxonomyEvidenceReview):
                     },
                     "status": {
                         "type": "string",
-                        "enum": ["supported", "refuted", "unknown"],
+                        "enum": list(_CRITERION_STATUSES),
                     },
                     "rationale": string,
                     "citation_ids": {"type": "array", "items": string},
@@ -142,6 +144,18 @@ class DetectorEvidenceReview(TaxonomyEvidenceReview):
         if len(set(ids)) != len(ids):
             raise ValueError("candidate ids must be unique")
         verdict, selected = derive_criteria_verdict(normalized, evidence_support)
+        if evidence_support == "complete" and verdict == "insufficient_evidence":
+            blocking = ", ".join(
+                repr(candidate["candidate_id"])
+                for candidate in _blocking_unknown_candidates(normalized)
+            )
+            raise ValueError(
+                "evidence_support='complete' cannot yield insufficient_evidence "
+                f"(unresolved unknown criteria on {blocking}); use 'not_established' "
+                "when inspected complete evidence does not establish a criterion, "
+                "or set evidence_support to 'partial' or 'insufficient' if required "
+                "evidence is missing"
+            )
         if self.detector_subtypes:
             missing_subtypes = [
                 candidate["candidate_id"]
@@ -218,7 +232,7 @@ class DetectorEvidenceReview(TaxonomyEvidenceReview):
             citation_ids = assessment.get("citation_ids")
             if criterion_id not in expected or criterion_id in by_id:
                 raise ValueError(f"candidate {candidate_id!r} has invalid criterion id")
-            if status not in {"supported", "refuted", "unknown"}:
+            if status not in _CRITERION_STATUSES:
                 raise ValueError(f"criterion {criterion_id!r} has invalid status")
             if not isinstance(rationale, str) or not rationale.strip():
                 raise ValueError(f"criterion {criterion_id!r} requires a rationale")
