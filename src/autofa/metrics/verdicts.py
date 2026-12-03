@@ -858,8 +858,11 @@ def format_interval(scores: dict[str, Any] | None, metric: str) -> str:
     prefix = ""
     if metric in {"recall", "fpr"} and (s.get("within_parent") or s.get("explains")):
         within_key = f"within_{metric}"
-        if s.get(within_key) is not None or (
-            metric == "recall" and s.get("within_recall") is not None
+        # Key presence, like format_metrics_line: an explicitly unavailable
+        # within-parent rate stays in its stratum instead of falling back to
+        # the corpus interval, which brackets a different number.
+        if within_key in s or (
+            metric == "recall" and "within_recall" in s
         ):
             prefix = "within_"
             # No within-stratum interval available ⇒ show no interval rather than

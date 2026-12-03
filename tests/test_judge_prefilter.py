@@ -153,43 +153,42 @@ def test_failure_coverage_eligibility_passes_with_both_classes_present():
     assert result["status"] == "pass"
 
 
-def test_missing_pass_class_makes_coverage_eligibility_inconclusive():
+def test_missing_pass_class_eligibility_accepts_expected_unavailable_rates():
     """With no evaluated successes, FPR and normalized precision are unavailable
-    (None), not the old fabricated 0.0 / 0.30. Eligibility reads a present but
-    unavailable rate as missing evidence, so the evaluation no longer counts as
-    usable global measurements and the prefilter defers instead of deciding."""
+    (None), not the old fabricated 0.0 / 0.30. That unavailability is expected
+    when a scope has no passes, so eligibility accepts the rates as usable
+    global measurements; the prefilter still defers, because an association
+    decision needs both outcome classes.
+    """
     scores = evaluated(10, 0, 0, 0)
     assert scores["fpr"] is None and scores["ppv_at_pi0"] is None
     result = failure_coverage_eligibility(scores)
-    assert result["status"] == "inconclusive"
-    assert result["reason"] == "Evaluation rates are missing or invalid."
+    assert result["status"] == "pass"
     decision = judge_prefilter(scores)
     assert decision["status"] == "inconclusive"
-    assert decision["reason"] == "Evaluation rates are missing or invalid."
+    assert decision["reason"] == "Association metrics are missing for the evaluated scope."
 
 
-def test_zero_fire_census_without_passes_is_inconclusive_not_skipped():
-    """Behavior change pinned deliberately: a zero-fire full census over a
-    failures-only population used to skip as no_fires, because the fabricated
-    FPR / normalized-precision 0.0 values passed eligibility. Those rates are
-    now unavailable (None), eligibility defers, and the prefilter reports the
-    evaluation as inconclusive instead. Whether a clean census should still
-    skip is a maintainer call; this test records the current behavior so the
-    change is visible rather than silent."""
+def test_zero_fire_census_without_passes_skips():
+    """A zero-fire full census over a failures-only population skips as
+    no_fires: with no passes in scope, the unavailable FPR / normalized
+    precision is expected, not malformed, so eligibility accepts it and the
+    prefilter reaches the no-fires skip instead of deferring.
+    """
     scores = evaluated(0, 0, 10, 0)
     assert scores["fpr"] is None and scores["ppv_at_pi0"] is None
     assert scores["n_flagged"] == 0
     decision = judge_prefilter(scores)
-    assert decision["status"] == "inconclusive"
-    assert decision["reason"] == "Evaluation rates are missing or invalid."
-    assert decision["criteria"] == []
+    assert decision["status"] == "skip"
+    assert decision["criteria"] == ["no_fires"]
 
 
-def test_zero_fire_census_within_parent_without_passes_is_inconclusive_not_skipped():
+def test_zero_fire_census_within_parent_without_passes_skips():
     """The within-parent twin of the zero-fire census change above: the child
     never fires inside a failures-only parent subset, so the within-parent
-    rates are unavailable and the prefilter defers instead of skipping as
-    no_fires on fabricated zeroes."""
+    rates are unavailable but expected, and the prefilter skips as no_fires
+    instead of deferring.
+    """
     subset = contingency(0, 0, 10, 0)
     scores = evaluated(
         within_parent="parent", within_n=10, within_n_flagged=0,
@@ -199,9 +198,8 @@ def test_zero_fire_census_within_parent_without_passes_is_inconclusive_not_skipp
     )
     assert scores["within_fpr"] is None and scores["within_ppv_at_pi0"] is None
     decision = judge_prefilter(scores)
-    assert decision["status"] == "inconclusive"
-    assert decision["reason"] == "Evaluation rates are missing or invalid."
-    assert decision["criteria"] == []
+    assert decision["status"] == "skip"
+    assert decision["criteria"] == ["no_fires"]
 
 
 def test_explainer_uses_within_zero_and_does_not_fall_back_to_global_rates():

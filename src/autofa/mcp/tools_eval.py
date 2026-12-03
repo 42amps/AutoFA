@@ -3845,7 +3845,7 @@ def _judge_function(  # noqa: C901
     scores["badge"] = verdict["label"]
     scores["verdict"] = verdict
     scores["feedback"] = {
-        "ppv_at_pi0": float(scores.get("ppv_at_pi0") or 0),
+        "ppv_at_pi0": scores.get("ppv_at_pi0"),
         "recall": float(scores.get("recall") or 0),
         "behavior_purity": purity,
         "behavior_specificity": specificity,

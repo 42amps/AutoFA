@@ -306,7 +306,7 @@ def test_metrics_line_omits_unavailable_within_parent_fpr():
         "within_parent": True,
         "fpr": 0.2, "within_fpr": None,
         "recall": 0.8, "within_recall": 0.8,
-        "ppv_at_pi0": 0.5, "within_ppv_at_pi0": 0.5,
+        "ppv_at_pi0": 0.5, "within_ppv_at_pi0": None,
         "precision": 0.8, "n_flagged": 10, "within_n_flagged": 10,
     }
     assert "fpr=" not in format_metrics_line(scores)
