@@ -935,8 +935,13 @@ def format_metrics_line(scores: dict[str, Any] | None, *, short: bool = False) -
     rec_ci = format_interval(scores, "recall")
     fpr_ci = format_interval(scores, "fpr")
     s = scores or {}
-    fpr = s.get("within_fpr") if (s.get("within_parent") or s.get("explains")) else None
-    if fpr is None:
+    # Explainers show the within-parent stratum: when its FPR key is present,
+    # an explicitly unavailable (None) rate stays omitted instead of falling
+    # back to the corpus rate, as the precision selectors do. Legacy scores
+    # without the key keep the corpus FPR.
+    if (s.get("within_parent") or s.get("explains")) and "within_fpr" in s:
+        fpr = s.get("within_fpr")
+    else:
         fpr = s.get("fpr")
     fpr_bit = ""
     if fpr is not None:
