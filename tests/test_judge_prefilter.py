@@ -219,7 +219,7 @@ def test_zero_fire_census_within_parent_without_passes_skips():
     nan_subset = evaluated(
         within_parent="parent", within_n=10, within_n_flagged=0,
         within_a=0, within_b=0, within_c=10, within_d=0,
-        within_recall=None, within_fpr=float("nan"),
+        within_recall=subset["recall"], within_fpr=float("nan"),
         within_ppv_at_pi0=None,
     )
     assert judge_prefilter(nan_subset)["status"] == "inconclusive"
