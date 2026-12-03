@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from copy import deepcopy
 from typing import Any
@@ -378,11 +379,31 @@ def _trace_resources(execution: dict[str, Any]) -> dict[str, list[Any]]:
         "prompt_summaries",
     )
     return {
-        name: list(values)
+        name: _unique_prompt_messages(values) if name == "prompt_messages" else list(values)
         for name in names
         for values in [execution.get(name)]
         if isinstance(values, list) and values
     }
+
+
+def _unique_prompt_messages(rows: list[Any]) -> list[Any]:
+    """Collapse resent message items whose only difference is a request-local ID."""
+    seen: set[str] = set()
+    kept = []
+    for row in rows:
+        message = decode_container(row.get("msg_json")) if isinstance(row, dict) else None
+        if (
+            isinstance(message, dict)
+            and message.get("type") == "message"
+            and isinstance(message.get("id"), str)
+        ):
+            body = {key: value for key, value in message.items() if key != "id"}
+            identity = json.dumps((row.get("agent_ref"), body), sort_keys=True)
+            if identity in seen:
+                continue
+            seen.add(identity)
+        kept.append(row)
+    return kept
 
 
 def _rollout_incident(rollout: dict[str, Any], digest: dict[str, Any]) -> dict[str, Any]:
