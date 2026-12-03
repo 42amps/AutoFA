@@ -101,7 +101,10 @@ def failure_coverage_eligibility(scores: dict[str, Any] | None) -> dict[str, Any
                 (within_n_fail, within_n_pass) if key.startswith("within_")
                 else (n_fail, n_pass)
             )
-            if _rate_expected_unavailable(key, scope_fail, scope_pass):
+            # Only an explicitly unavailable (None) rate is exempted: an
+            # invalid value such as NaN stays malformed even when the
+            # scope has no passes or no failures.
+            if data[key] is None and _rate_expected_unavailable(key, scope_fail, scope_pass):
                 continue
             return result("inconclusive", "Evaluation rates are missing or invalid.")
     n_scored = _number(data.get("n_scored", data.get("n_items")))
@@ -186,10 +189,13 @@ def judge_prefilter(scores: dict[str, Any] | None) -> dict[str, Any]:
         return result("inconclusive", "Matched-example counts are missing or invalid.")
     # An explicitly malformed rate is never evidence, even when the fire count is zero.
     # But when the evaluated scope has no passes (or no failures), an unavailable
-    # rate is expected, not malformed, so it does not block the decision.
+    # rate is expected, not malformed, so it does not block the decision. The
+    # exemption applies only when the recorded rate is exactly None; an invalid
+    # value such as NaN is still malformed.
     if any(
         prefix + name in data and value is None
-        and not _rate_expected_unavailable(prefix + name, n_fail, n_pass)
+        and not (data[prefix + name] is None
+                 and _rate_expected_unavailable(prefix + name, n_fail, n_pass))
         for name, value in rates.items()
     ):
         return result("inconclusive", "Association metrics contain missing or invalid values.")

@@ -183,6 +183,20 @@ def test_zero_fire_census_without_passes_skips():
     assert decision["criteria"] == ["no_fires"]
 
 
+def test_nan_rate_is_malformed_even_when_the_scope_has_no_passes():
+    """An invalid rate is never exempted by the missing-class rule: a NaN
+    FPR in a failures-only census must stay inconclusive, while the
+    explicitly unavailable (None) rate still skips as no_fires.
+    """
+    nan_scores = evaluated(0, 0, 10, 0, fpr=float("nan"))
+    assert judge_prefilter(nan_scores)["status"] == "inconclusive"
+    assert failure_coverage_eligibility(nan_scores)["status"] == "inconclusive"
+    none_scores = evaluated(0, 0, 10, 0, fpr=None)
+    assert judge_prefilter(none_scores)["status"] == "skip"
+    assert judge_prefilter(none_scores)["criteria"] == ["no_fires"]
+    assert failure_coverage_eligibility(none_scores)["status"] == "pass"
+
+
 def test_zero_fire_census_within_parent_without_passes_skips():
     """The within-parent twin of the zero-fire census change above: the child
     never fires inside a failures-only parent subset, so the within-parent
@@ -200,6 +214,16 @@ def test_zero_fire_census_within_parent_without_passes_skips():
     decision = judge_prefilter(scores)
     assert decision["status"] == "skip"
     assert decision["criteria"] == ["no_fires"]
+    # The within-parent twin of the NaN rule: an invalid within-parent rate
+    # is malformed, not exempted, even in a failures-only parent subset.
+    nan_subset = evaluated(
+        within_parent="parent", within_n=10, within_n_flagged=0,
+        within_a=0, within_b=0, within_c=10, within_d=0,
+        within_recall=None, within_fpr=float("nan"),
+        within_ppv_at_pi0=None,
+    )
+    assert judge_prefilter(nan_subset)["status"] == "inconclusive"
+    assert failure_coverage_eligibility(nan_subset)["status"] == "inconclusive"
 
 
 def test_explainer_uses_within_zero_and_does_not_fall_back_to_global_rates():
