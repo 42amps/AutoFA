@@ -6,8 +6,12 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
 import json
+import shutil
+import stat
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -179,6 +183,27 @@ def test_configured_buffer_preserves_complete_image_evidence():
     assert asyncio.run(read()) == [event]
 
 
+def test_sdk_command_passes_large_system_prompt_as_file(tmp_path, prompt_dir, harness):
+    # Build the SDK's real argv so an SDK change cannot put the prompt back on the
+    # command line. Only the command is built: the CLI path is never executed.
+    prompt = "Discovery protocol line.\n" * 8000
+    assert len(prompt.encode("utf-8")) == 200_000
+    harness.cli_path = str(tmp_path / "claude")
+    options = harness._agent_options(
+        cwd=str(tmp_path / "run"), system_prompt=prompt, allowed_tools=["Read"],
+    )
+    command = SubprocessCLITransport(prompt="Inspect", options=options)._build_command()
+    option = options.system_prompt
+    assert isinstance(option, dict) and option["type"] == "file"
+    flag = command.index("--system-prompt-file")
+    assert command[flag + 1] == option["path"]
+    assert Path(option["path"]).parent == prompt_dir
+    assert Path(option["path"]).read_text(encoding="utf-8") == prompt
+    assert "--system-prompt" not in command
+    assert not any("Discovery protocol line." in argument for argument in command)
+    assert all(len(argument.encode("utf-8")) < 131_072 for argument in command)
+
+
 # Linux rejects one command-line argument over 131,072 bytes and the discovery prompt is ~195 KB.
 
 
@@ -227,6 +252,39 @@ def test_identical_system_prompts_share_one_file(prompt_dir):
     prompt = "y" * (_INLINE_SYSTEM_PROMPT_MAX_BYTES * 2)
     assert _system_prompt_option(prompt) == _system_prompt_option(prompt)
     assert len(list(prompt_dir.iterdir())) == 1
+
+
+@pytest.mark.parametrize("replacement", ["removed", "symlink"])
+def test_lost_system_prompt_dir_is_replaced_by_new_private_dir(
+    tmp_path, monkeypatch, replacement,
+):
+    # A /tmp cleaner can remove the directory during a long run, and another user could
+    # then place a directory or symlink at the old name.
+    cleanups = []
+    monkeypatch.setattr("autofa.harness.claude._system_prompt_dir_path", None)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(atexit, "register", lambda function, *args: cleanups.append(args))
+    prompt = "Discovery protocol line.\n" * 8000
+
+    def prompt_file() -> Path:
+        option = _system_prompt_option(prompt)
+        assert isinstance(option, dict) and option["type"] == "file"
+        return Path(option["path"])
+
+    first = prompt_file()
+    assert prompt_file() == first
+    shutil.rmtree(first.parent)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    if replacement == "symlink":
+        first.parent.symlink_to(elsewhere, target_is_directory=True)
+    second = prompt_file()
+    assert second.parent != first.parent and second.parent.parent == tmp_path
+    assert second.parent.name.startswith("autofa-system-prompt-")
+    assert stat.S_IMODE(second.parent.lstat().st_mode) == 0o700
+    assert second.read_text(encoding="utf-8") == prompt
+    assert list(elsewhere.iterdir()) == []
+    assert cleanups == [(first.parent,), (second.parent,)]
 
 
 def test_discovery_options_pass_large_system_prompt_as_file(tmp_path, prompt_dir, harness):

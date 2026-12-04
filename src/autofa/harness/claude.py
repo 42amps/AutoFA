@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import functools
 import hashlib
 import logging
 import os
 import shutil
+import stat
 import tempfile
+import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,12 +54,39 @@ console = Console()
 _INLINE_SYSTEM_PROMPT_MAX_BYTES = 8_000
 
 
-@functools.cache
+_system_prompt_dir_lock = threading.Lock()
+_system_prompt_dir_path: Path | None = None
+
+
+def _is_own_directory(path: Path) -> bool:
+    """Whether path is a real directory (not a symlink) owned by this user."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    getuid = getattr(os, "getuid", None)
+    return stat.S_ISDIR(info.st_mode) and (getuid is None or info.st_uid == getuid())
+
+
+def _remove_own_directory(path: Path) -> None:
+    if _is_own_directory(path):
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def _system_prompt_dir() -> Path:
-    """Return this process's private (0700) directory for system prompt files."""
-    path = tempfile.mkdtemp(prefix="autofa-system-prompt-")
-    atexit.register(shutil.rmtree, path, ignore_errors=True)
-    return Path(path)
+    """Return this process's private (0700) directory for system prompt files.
+
+    If the directory disappears during a long run (e.g. a /tmp cleaner removes it), a new
+    one is created. The old name is never reused: /tmp is shared, so another user could
+    have placed a directory or symlink there.
+    """
+    global _system_prompt_dir_path
+    with _system_prompt_dir_lock:
+        if _system_prompt_dir_path is None or not _is_own_directory(_system_prompt_dir_path):
+            path = Path(tempfile.mkdtemp(prefix="autofa-system-prompt-"))
+            atexit.register(_remove_own_directory, path)
+            _system_prompt_dir_path = path
+        return _system_prompt_dir_path
 
 
 def _system_prompt_option(system_prompt: str) -> str | SystemPromptFile:
