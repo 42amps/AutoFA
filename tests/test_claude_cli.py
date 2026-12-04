@@ -17,7 +17,12 @@ from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
 from autofa.harness import claude_cli as claude_cli_module
-from autofa.harness.claude import ClaudeHarness, get_harness
+from autofa.harness.claude import (
+    _INLINE_SYSTEM_PROMPT_MAX_BYTES,
+    ClaudeHarness,
+    _system_prompt_option,
+    get_harness,
+)
 from autofa.harness.claude_cli import ensure_claude_auth, find_claude_cli
 from autofa.harness.claude_transport import CLAUDE_MAX_BUFFER_SIZE
 from autofa.metrics.claim_compiler import _compiler_session
@@ -172,6 +177,67 @@ def test_configured_buffer_preserves_complete_image_evidence():
         return [message async for message in transport.read_messages()]
 
     assert asyncio.run(read()) == [event]
+
+
+# Linux rejects one command-line argument over 131,072 bytes and the discovery prompt is ~195 KB.
+
+
+@pytest.fixture
+def prompt_dir(tmp_path, monkeypatch) -> Path:
+    """Write system prompt files to this test's own directory."""
+    directory = tmp_path / "prompts"
+    directory.mkdir()
+    monkeypatch.setattr("autofa.harness.claude._system_prompt_dir", lambda: directory)
+    return directory
+
+
+def test_large_system_prompt_is_passed_as_file(prompt_dir):
+    prompt = "Discovery protocol line.\n" * 8000
+    assert len(prompt.encode("utf-8")) == 200_000
+    option = _system_prompt_option(prompt)
+    assert isinstance(option, dict) and option["type"] == "file"
+    path = Path(option["path"])
+    assert path.parent == prompt_dir
+    assert path.read_bytes() == prompt.encode("utf-8")
+
+
+def test_system_prompt_at_limit_stays_inline(prompt_dir):
+    prompt = "x" * _INLINE_SYSTEM_PROMPT_MAX_BYTES
+    assert _system_prompt_option(prompt) is prompt
+    assert list(prompt_dir.iterdir()) == []
+
+
+def test_system_prompt_one_byte_over_limit_is_passed_as_file(prompt_dir):
+    prompt = "x" * (_INLINE_SYSTEM_PROMPT_MAX_BYTES + 1)
+    option = _system_prompt_option(prompt)
+    assert isinstance(option, dict) and option["type"] == "file"
+    assert Path(option["path"]).read_text(encoding="utf-8") == prompt
+
+
+def test_system_prompt_limit_counts_utf8_bytes(prompt_dir):
+    # "€" is one character but three UTF-8 bytes.
+    prompt = "€" * (_INLINE_SYSTEM_PROMPT_MAX_BYTES // 3 + 1)
+    assert len(prompt) <= _INLINE_SYSTEM_PROMPT_MAX_BYTES < len(prompt.encode("utf-8"))
+    option = _system_prompt_option(prompt)
+    assert isinstance(option, dict) and option["type"] == "file"
+    assert Path(option["path"]).read_text(encoding="utf-8") == prompt
+
+
+def test_identical_system_prompts_share_one_file(prompt_dir):
+    prompt = "y" * (_INLINE_SYSTEM_PROMPT_MAX_BYTES * 2)
+    assert _system_prompt_option(prompt) == _system_prompt_option(prompt)
+    assert len(list(prompt_dir.iterdir())) == 1
+
+
+def test_discovery_options_pass_large_system_prompt_as_file(tmp_path, prompt_dir, harness):
+    prompt = "z" * 200_000
+    cwd = tmp_path / "run"
+    options = harness._agent_options(cwd=str(cwd), system_prompt=prompt)
+    assert isinstance(options.system_prompt, dict)
+    assert options.system_prompt["type"] == "file"
+    path = Path(options.system_prompt["path"])
+    assert path.parent == prompt_dir and cwd not in path.parents
+    assert path.read_text(encoding="utf-8") == prompt
 
 
 # Transient Claude failures resume existing work; permanent errors remain visible.

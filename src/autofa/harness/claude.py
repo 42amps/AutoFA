@@ -6,12 +6,17 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import functools
+import hashlib
 import logging
 import os
+import shutil
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rich.console import Console
 from rich.markdown import Markdown
@@ -36,8 +41,49 @@ from autofa.ui.activity import AgentActivity
 from autofa.ui.errors import show_action_error, show_action_notice
 from autofa.ui.theme import GREEN
 
+if TYPE_CHECKING:
+    from claude_agent_sdk.types import SystemPromptFile
+
 log = logging.getLogger(__name__)
 console = Console()
+
+# The SDK passes a string system prompt to the CLI as one argument. Linux rejects any
+# argument over 131,072 bytes and Windows limits the whole command line to 32,767
+# characters, so larger prompts are passed as a file instead.
+_INLINE_SYSTEM_PROMPT_MAX_BYTES = 8_000
+
+
+@functools.cache
+def _system_prompt_dir() -> Path:
+    """Return this process's private (0700) directory for system prompt files."""
+    path = tempfile.mkdtemp(prefix="autofa-system-prompt-")
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return Path(path)
+
+
+def _system_prompt_option(system_prompt: str) -> str | SystemPromptFile:
+    """Return a small prompt unchanged, or a larger one as the SDK's file form.
+
+    The file is named by the prompt's SHA-256, outside the agent's working directory,
+    and written atomically so concurrent sessions can share it.
+    """
+    data = system_prompt.encode("utf-8")
+    if len(data) <= _INLINE_SYSTEM_PROMPT_MAX_BYTES:
+        return system_prompt
+    directory = _system_prompt_dir()
+    path = directory / f"{hashlib.sha256(data).hexdigest()}.md"
+    if not path.exists():
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as file:
+                temporary = Path(file.name)
+                file.write(data)
+            os.replace(temporary, path)
+        except BaseException:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            raise
+    return {"type": "file", "path": str(path)}
 
 
 @dataclass
@@ -205,10 +251,11 @@ class ClaudeHarness:
         self, *, cwd: str, system_prompt: str, mcp_servers: dict[str, Any] | None = None,
         allowed_tools: list[str] | None = None, resume: str | None = None,
     ):
+        """Build SDK options, a large system prompt is passed as a file, not an argument."""
         from claude_agent_sdk import ClaudeAgentOptions
 
         return ClaudeAgentOptions(
-            model=self.model, cwd=cwd, system_prompt=system_prompt,
+            model=self.model, cwd=cwd, system_prompt=_system_prompt_option(system_prompt),
             mcp_servers=mcp_servers or {}, allowed_tools=allowed_tools,
             permission_mode="acceptEdits", setting_sources=["project"], resume=resume,
             max_buffer_size=CLAUDE_MAX_BUFFER_SIZE,
