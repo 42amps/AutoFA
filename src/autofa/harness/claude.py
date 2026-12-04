@@ -342,10 +342,18 @@ class ClaudeHarness:
         session_id = resume
         from autofa.harness.usage import track_claude_messages
 
-        options = self._agent_options(
-            cwd=cwd, system_prompt=system_prompt, mcp_servers=mcp_servers,
-            allowed_tools=allowed_tools, resume=session_id,
-        )
+        try:
+            options = self._agent_options(
+                cwd=cwd, system_prompt=system_prompt, mcp_servers=mcp_servers,
+                allowed_tools=allowed_tools, resume=session_id,
+            )
+        except OSError as exc:
+            # A large system prompt must be passed as a file; an inline fallback would
+            # exceed the OS argument limit. Report the failure so the turn is saved.
+            msg = f"Could not write the Claude system prompt file: {str(exc) or type(exc).__name__}"
+            console.print(f"[red]Agent error:[/red] {msg}")
+            log.warning("Could not write the Claude system prompt file", exc_info=True)
+            return TurnResult(session_id=session_id, error=msg)
 
         activity = AgentActivity(console, label="Claude Code running")
         from autofa.estimates import LiveRuntimeEstimate

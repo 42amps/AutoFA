@@ -373,6 +373,43 @@ def test_retry_limit_returns_failure_and_retains_session(tmp_path, turn, sleeps)
     assert latest_turn_status(tmp_path)["status"] == "interrupted"
 
 
+def test_large_system_prompt_reaches_sdk_as_file(turn, prompt_dir):
+    calls = []
+
+    async def query(**kwargs):
+        calls.append(kwargs)
+        yield result(result="ok")
+
+    system_prompt = "s" * (_INLINE_SYSTEM_PROMPT_MAX_BYTES + 1)
+    assert turn(query, system_prompt=system_prompt).error is None
+    option = calls[0]["options"].system_prompt
+    assert isinstance(option, dict) and option["type"] == "file"
+    assert Path(option["path"]).parent == prompt_dir
+
+
+def test_system_prompt_file_write_failure_saves_failed_turn(
+    tmp_path, monkeypatch, turn, sleeps, prompt_dir,
+):
+    calls = []
+    # Only the prompt-file write fails; AutoFA's own run-state writes still succeed.
+    missing = prompt_dir / "missing"
+    monkeypatch.setattr("autofa.harness.claude._system_prompt_dir", lambda: missing)
+
+    async def query(**kwargs):
+        calls.append(kwargs)
+        yield result(result="unreachable")
+
+    system_prompt = "s" * (_INLINE_SYSTEM_PROMPT_MAX_BYTES + 1)
+    answer = turn(query, system_prompt=system_prompt)
+    assert answer.error.startswith("Could not write the Claude system prompt file:")
+    assert "No such file or directory" in answer.error
+    # The prompt is never sent inline, and the failure is not retried.
+    assert calls == [] and sleeps == []
+    assert not missing.exists()
+    assert _saved_turn(tmp_path)["state"] == "failed"
+    assert latest_turn_status(tmp_path)["status"] == "failed"
+
+
 @pytest.mark.parametrize("message", ["HTTP 429 insufficient_quota", "provider error"])
 def test_permanent_errors_do_not_retry(tmp_path, turn, sleeps, message):
     calls = []
