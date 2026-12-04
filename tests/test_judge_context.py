@@ -108,3 +108,9 @@ def test_input_limit_is_read_from_common_metadata_shapes() -> None:
     assert judge_context.model_input_limit({"model_info": {"max_input_tokens": 400_000}}) == 400_000
     assert judge_context.model_input_limit({"max_model_len": 131_072}) == 131_072
     assert judge_context.model_input_limit({"max_input_tokens": "1000000"}) is None
+    assert judge_context.model_input_limit(
+        {
+            "context_length": 1_050_000,
+            "model_info": {"max_input_tokens": 131_072},
+        }
+    ) == 131_072

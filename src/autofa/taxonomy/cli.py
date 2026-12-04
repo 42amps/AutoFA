@@ -2503,3 +2503,21 @@ def _print_taxonomy_error(error: TaxonomyError, path: str | None) -> None:
     source = Path(path).expanduser() if path else DEFAULT_TAXONOMY_PATH
     _status(f"error: invalid taxonomy {source}: {error}", level=logging.ERROR)
     _status(f"Example: {DEFAULT_TAXONOMY_PATH}", level=logging.ERROR)
+
+
+# Public workflow primitives shared by rubric detection. Keep these aliases stable so
+# independent post-run analyses do not depend on taxonomy CLI implementation details.
+build_classifier = _classifier
+cache_path = _cache_path
+dataset_batches = _dataset_batches
+json_sha256 = _json_sha256
+load_cache = _load_cache
+outcome_sources = _outcome_sources
+parse_judge_param = _judge_param
+parse_agentic_max_turns = _agentic_max_turns
+preflight_classifier = _preflight_classifier
+prepared_cache_needs_refresh = _prepared_cache_needs_refresh
+rollout_in_shard = _rollout_in_shard
+source_identity = _source_identity
+stop_on_fatal_error = _stop_on_fatal_error
+write_cache = _write_cache
